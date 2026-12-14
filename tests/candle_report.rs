@@ -6,9 +6,10 @@
 //! How to re-record the git fixture is described in
 //! `tests/candle_stacks.rs`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
+use contribution_impact_ranking::claims;
 use contribution_impact_ranking::classify::Classifier;
 use contribution_impact_ranking::codegraph::{CodeGraph, Language, Radius};
 use contribution_impact_ranking::config::Config;
@@ -26,6 +27,7 @@ use contribution_impact_ranking::report::{
     self, BumpReport, BumpedDependency, Inputs, Report, TopicCount,
 };
 use contribution_impact_ranking::scores::{Scorer, Tier};
+use contribution_impact_ranking::severity::Severity;
 use contribution_impact_ranking::together::{self, LeftOutReason, Plan, Scope};
 use contribution_impact_ranking::topics::{self, Topics};
 use contribution_impact_ranking::views::{self, Edge, EdgeKind, TreeNode, Views};
@@ -58,6 +60,40 @@ fn built_with(numbers: &[u64], more: &str) -> (Report, Views) {
 fn candle_config() -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(root.join("targets/huggingface-candle.toml")).unwrap()
+}
+
+/// Candle's target config without `fixes_first`, so that fixes are
+/// ordered like other changes. Tests of what the order feeds into, such as
+/// merge plans, use it to keep the order they were written for.
+fn without_fixes_first() -> String {
+    let config = candle_config();
+    let kept: Vec<&str> = (config.lines())
+        .filter(|line| !line.starts_with("fixes_first"))
+        .collect();
+    kept.join("\n")
+}
+
+/// Candle's target config without any of the settings for fixes and
+/// claims: `[fixes]`, `[claims]`, and the settings in `[rank]` that put
+/// fixes first.
+fn without_fixes_or_claims() -> String {
+    let config = candle_config();
+    let mut kept = Vec::new();
+    let mut skipping = false;
+    for line in config.lines() {
+        if line.starts_with('[') {
+            skipping = ["[fixes]", "[fixes.", "[claims]", "[rank.severity]"]
+                .iter()
+                .any(|header| line.starts_with(header));
+        }
+        let ranks_fixes = ["fixes_first", "radius"]
+            .iter()
+            .any(|key| line.starts_with(key));
+        if !skipping && !ranks_fixes {
+            kept.push(line);
+        }
+    }
+    kept.join("\n")
 }
 
 /// The report of the fixtures and its views, with `text` as the config.
@@ -127,6 +163,7 @@ fn built_merging_into(
         waiting: &config.lanes.waiting,
         stacks: &config.stacks,
         rank: &config.rank,
+        claims: &claims::Reader::new(config.claims.as_ref()).unwrap(),
         items: &items.items,
         numbers,
         gathered: &gathered,
@@ -647,7 +684,8 @@ fn repeated_code_is_mapped_with_its_copies_and_the_pull_requests_editing_them() 
 
 #[test]
 fn conflicts_raise_a_score_and_each_row_lists_them() {
-    let (report, views) = views();
+    // Without fixes first, so that the score is the product alone.
+    let (report, views) = built_from(&[], &without_fixes_first());
     let html = report::html(&report, &views).unwrap();
     // The conv_transpose1d pair conflict in the backward pass and its
     // tests. #3724 conflicts with two of the fused backward passes, and
@@ -759,7 +797,7 @@ fn conflicts_raise_a_score_and_each_row_lists_them() {
 
 /// Candle's config with its `[rank]` section replaced by `rank`.
 fn ranked(rank: &str) -> String {
-    let config = candle_config();
+    let config = without_fixes_first();
     let at = "[rank]\nvotes = 2\nconflicts = 1\nreplaced = 1\nhours = 1\n";
     assert!(config.contains(at), "the target's [rank] isn't {at:?}");
     config.replace(at, rank)
@@ -2941,7 +2979,7 @@ fn why(plan: &Plan, number: u64) -> Option<LeftOutReason> {
 
 #[test]
 fn a_lane_plan_merges_the_most_valuable_set_and_explains_the_rest() {
-    let report = report();
+    let report = built_from(&[], &without_fixes_first()).0;
     let relations = Relations::new(&report);
     let plan = together::plan(&report, &relations, &Scope::Lane(Lane::Standard, 12));
     assert_eq!(plan.scope, "standard lane");
@@ -3017,7 +3055,7 @@ fn a_lane_plan_merges_the_most_valuable_set_and_explains_the_rest() {
         [Scope::Lane(Lane::Fast, 5), Scope::Lane(Lane::Standard, 5)]
     );
     // The same work isn't merged twice, even where it merges cleanly.
-    let (report, _) = built_editing(&[], &candle_config(), |_, git| {
+    let (report, _) = built_editing(&[], &without_fixes_first(), |_, git| {
         git.conflicts
             .pairs
             .retain(|c| ![3823, 4059].contains(&c.pair.0) && ![3823, 4059].contains(&c.pair.1));
@@ -3042,7 +3080,7 @@ fn a_lane_plan_merges_the_most_valuable_set_and_explains_the_rest() {
 
 #[test]
 fn a_topic_plan_considers_its_first_pull_requests_in_review_order_with_drafts_last() {
-    let report = report();
+    let report = built_from(&[], &without_fixes_first()).0;
     let relations = Relations::new(&report);
     let topic = "model-abstraction/kv-cache";
     let plan = together::plan(&report, &relations, &Scope::Topic(topic.into(), 12));
@@ -3070,7 +3108,7 @@ fn a_topic_plan_considers_its_first_pull_requests_in_review_order_with_drafts_la
 
 #[test]
 fn a_plan_says_which_open_changes_then_need_a_rebase() {
-    let report = report();
+    let report = built_from(&[], &without_fixes_first()).0;
     let relations = Relations::new(&report);
     let plan = together::plan(&report, &relations, &Scope::Topic("performance".into(), 12));
     assert!(plan.merge.contains(&3823) && plan.merge.contains(&3612));
@@ -3165,7 +3203,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 #[test]
 fn a_plan_is_merged_with_git_one_change_at_a_time() {
-    let report = report();
+    let report = built_from(&[], &without_fixes_first()).0;
     let relations = Relations::new(&report);
     let mut plan = together::plan(&report, &relations, &Scope::Lane(Lane::Standard, 12));
     assert_eq!(plan.merge, [3082, 3724, 3526, 4113, 4082]);
@@ -3310,8 +3348,8 @@ fn a_plan_is_merged_with_git_one_change_at_a_time() {
 
 #[test]
 fn the_merge_together_tab_lists_each_plan() {
-    let (mut report, _) = views();
-    let html = report::html(&report, &views().1).unwrap();
+    let (mut report, views) = built_from(&[], &without_fixes_first());
+    let html = report::html(&report, &views).unwrap();
     assert!(html.contains("<section id=\"together\" class=\"tab\">"));
     assert!(html.contains("No merge plans"));
     let relations = Relations::new(&report);
@@ -3829,7 +3867,7 @@ fn changes_not_ready_wait_in_their_own_lane_and_descriptions_declare_stacks() {
     let text = format!(
         "{}\n[lanes.waiting]\ndrafts = true\nlabels = [\"awaiting-author\", \"WIP\"]\n\
          [stacks]\nphrases = [\"depends on\"]\n",
-        candle_config()
+        without_fixes_first()
     );
     let edit = |items: &mut Vec<Item>, _: &mut GitFixture| {
         for item in items.iter_mut() {
@@ -3977,7 +4015,7 @@ fn changes_not_ready_wait_in_their_own_lane_and_descriptions_declare_stacks() {
 
     // Without `[lanes.waiting]`, no pull request waits and no waiting lane
     // is shown.
-    let (plain, plain_views) = built_editing(&[], &candle_config(), edit);
+    let (plain, plain_views) = built_editing(&[], &without_fixes_first(), edit);
     assert!(plain.changes.iter().all(|c| c.waiting.is_empty()));
     assert_eq!(plain.lanes_shown(), Lane::REVIEW);
     assert!(!plain.lanes.contains_key(&Lane::Waiting));
@@ -4014,4 +4052,163 @@ fn changes_not_ready_wait_in_their_own_lane_and_descriptions_declare_stacks() {
     assert_eq!(quiet_views.lanes[&Lane::Waiting], 0);
     let html = report::html(&quiet, &quiet_views).unwrap();
     assert!(html.contains("<section id=\"lane-waiting\" class=\"lane\">"));
+}
+
+#[test]
+fn a_target_without_fixes_or_claims_orders_as_before_them() {
+    let (report, _) = built_from(&[], &without_fixes_or_claims());
+    assert!(!report.rules.grades_fixes && !report.rules.reads_claims);
+    assert!((report.changes.iter()).all(|change| change.fix.is_none() && change.claims.is_none()));
+    // The order of these fixtures before fixes and claims were added.
+    let before = BTreeMap::from([
+        (
+            Lane::Fast,
+            vec![4036, 4137, 3576, 3646, 3610, 3520, 3236, 3666],
+        ),
+        (
+            Lane::Standard,
+            vec![
+                3082, 3724, 3526, 3823, 3613, 4059, 2998, 4113, 4082, 4079, 3612, 3682, 3741, 3684,
+                3624, 3722, 3664, 4060, 3482, 3665, 3667, 3723, 3668, 3521, 3458, 3325, 3466, 3450,
+                3797, 3768,
+            ],
+        ),
+        (
+            Lane::Careful,
+            vec![2745, 3379, 4110, 4160, 3216, 3424, 3801, 3974],
+        ),
+    ]);
+    assert_eq!(report.lanes, before);
+    // Finding fixes and reading claims change no place or score until fixes
+    // come first.
+    let graded = built_from(&[], &without_fixes_first()).0;
+    assert!(graded.changes.iter().any(|change| change.fix.is_some()));
+    assert!(graded.changes.iter().all(|change| change.claims.is_some()));
+    assert_eq!(graded.lanes, before);
+    for change in &report.changes {
+        assert_eq!(graded.change(change.number).unwrap().score, change.score);
+    }
+}
+
+#[test]
+fn fixes_of_breakage_or_worse_come_first_in_their_lane() {
+    let report = report();
+    let rank = Config::parse(&candle_config()).unwrap().rank;
+    let fix = |n: u64| report.change(n).unwrap().fix.map(|fix| fix.severity);
+    let lane = |lane: Lane| report.lanes[&lane].as_slice();
+    // Three fixes of wrong results, ahead of the two bumps of minijinja
+    // that were first. #3576 fixes error handling, which doesn't come
+    // first, so it keeps its place after the bumps.
+    assert_eq!(fix(3520), Some(Severity::WrongResults));
+    assert_eq!(
+        lane(Lane::Fast),
+        [3520, 3646, 3610, 4036, 4137, 3576, 3236, 3666]
+    );
+    assert_eq!(fix(3576), Some(Severity::ErrorHandling));
+    // #3526 fixes the gradients of RmsNorm and reaches 82 end points, so it
+    // is first in the standard lane, where it was third. The members of its
+    // cluster of duplicates follow it, though they aren't fixes.
+    assert_eq!(fix(3526), Some(Severity::WrongResults));
+    assert_eq!(lane(Lane::Standard)[..5], [3526, 3724, 3823, 3613, 4059]);
+    assert!(fix(3724).is_none());
+    // A fix of breakage comes before #3082, which was first.
+    assert_eq!(fix(3741), Some(Severity::Breaks));
+    let place = |n: u64| report.change(n).unwrap().rank;
+    assert!(place(3741) < place(3082));
+    // A fix's score is the product of the usual factors, times its
+    // severity's weight and (1 + blast radius)^r.
+    let change = report.change(3741).unwrap();
+    let product = order::score(
+        change.votes.total(),
+        change.conflicts.len(),
+        change.replaced,
+        change.size.hours,
+        &rank,
+    );
+    let radius = change.radius() as f64;
+    assert_eq!(radius, 43.0);
+    assert_eq!(
+        change.score,
+        product * rank.severity.breaks * (1.0 + radius).powf(rank.radius)
+    );
+}
+
+#[test]
+fn every_format_shows_a_fix_and_what_its_description_says() {
+    let (report, views) = views();
+    let html = report::html(&report, &views).unwrap();
+    // The row of #3526 shows what it fixes, how far it reaches, and what its
+    // description says, and its place gives the fix as the reason.
+    let row = html
+        .split("<tr id=\"pr-3526\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</tr>").next())
+        .unwrap();
+    assert!(row.contains(
+        "<small>Fixes wrong results. Its blast radius is 82 end points. The description \
+         mentions a benchmark and says tests were run or added.</small>"
+    ));
+    assert!(row.contains(", x 8 for wrong results x (1 + 82 end points)"));
+    assert!(row.contains(
+        "it fixes wrong results, and fixes of breakage or worse come first in their lane"
+    ));
+    // A change that isn't a fix shows only its claims.
+    // A change that isn't a fix shows only what its description says, and
+    // a fix whose title gives no severity shows where its severity came from.
+    assert!(html.contains(
+        "<small>The description says &quot;3.5x faster&quot;, &quot;9 -&gt; 32 tok/s&quot; and \
+         &quot;from ~9 tok/s to ~32 tok/s&quot; and mentions M1; no benchmark.</small>"
+    ));
+    assert!(html.contains(
+        "<small>Fixes error handling, according to its description. Its blast radius is 0 end \
+         points. The description mentions A6000; no benchmark.</small>"
+    ));
+    assert!(html.contains("<dt id=\"term-fixes\">Fixes and severity</dt>"));
+    assert!(html.contains("<dt id=\"term-claims\">What the description says</dt>"));
+    assert!(html.contains(
+        "Fixes of breakage or worse come first in their lane, before the other pull requests"
+    ));
+
+    let text = report::text(&report);
+    let place = (text.lines())
+        .find(|line| line.contains("lane standard, place 1 of 30, score "))
+        .unwrap();
+    assert!(place.ends_with(
+        "; it fixes wrong results, and fixes of breakage or worse come first in their lane"
+    ));
+    assert!(text.contains("       Fixes wrong results. Its blast radius is 82 end points."));
+
+    let csv = report::csv(&report);
+    let mut lines = csv.lines();
+    assert!(lines.next().unwrap().ends_with(
+        "fix_severity,fix_severity_from,claimed_speed,claimed_slower,claimed_unchanged,\
+         claimed_hardware,claimed_benchmark,claimed_tests"
+    ));
+    let row = lines.find(|line| line.contains(",3526,")).unwrap();
+    assert!(
+        row.ends_with(",wrong-results,title,,no,no,,yes,yes"),
+        "{row}"
+    );
+
+    let json = serde_json::to_value(&report).unwrap();
+    let change = (json["changes"].as_array().unwrap().iter())
+        .find(|change| change["number"] == 3526)
+        .unwrap();
+    assert_eq!(change["fix"]["severity"], "wrong-results");
+    assert_eq!(change["fix"]["from"], "title");
+    assert_eq!(change["claims"]["benchmark"], true);
+    assert_eq!(change["claims"]["speed"], serde_json::json!([]));
+
+    let relations = Relations::new(&report);
+    let related = Related::new(&report, &relations, &[3646], None);
+    let text = report::related_text(&related, &report);
+    for line in [
+        "  lane fast, place 2 of 8 in review order; it fixes wrong results, and fixes of breakage \
+         or worse come first in their lane",
+        "  Fixes wrong results. Its blast radius is 1 end point.",
+        "    #3610 Fix Qwen3 causal mask for batch size > 1 [fast lane, place 3, fixes wrong \
+         results,",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
 }

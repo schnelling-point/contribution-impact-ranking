@@ -223,10 +223,15 @@ own commits.
   points, or an end point that other code runs on.
 
 **Value.** The thumbs-up on the pull request plus those on the open issues
-it fixes. Planned:
+it fixes. A target with `[fixes]` also grades each fix by severity, and can
+put serious fixes first, weighted by severity and blast radius (see
+[Fixes and claims](#fixes-and-claims) and [Review order](#review-order)).
+Planned:
 
 - *Measured performance:* the sum over benchmark entries of speedup times
-  the end points they reach.
+  the end points they reach. What each description says about speed is
+  already read and shown ([claims](#fixes-and-claims)); a measurement
+  would be shown beside it, not in its place.
 - *Demand with age decay*, across duplicate issues. This needs the time of
   each reaction, which the snapshot doesn't fetch.
 - *Unblocking:* the pull requests stacked on it and the issues it closes.
@@ -267,12 +272,30 @@ touched but not measured.
    count keeps a pull request without votes from sinking to the bottom.
    Review time is at least a minute. Ties go to the quicker review, then
    the older pull request; drafts go last.
-3. **Stacks and clusters.** A pull request comes after the bases it is
+3. **Fixes first.** A target with `[rank] fixes_first` puts the fixes at
+   least that serious (see [Fixes and claims](#fixes-and-claims)) before
+   every other pull request in their lane. Among themselves they are
+   ordered by the score above times their severity's weight
+   (`[rank.severity]`) times `(1 + blast radius)^r`, with `r` set by
+   `[rank] radius`. The blast radius counts the end points of every kind
+   that the fix edits or reaches, so a fix to code that most models use
+   comes before a fix to one model. Fixes below that level, and every
+   other pull request, follow in the order of step 2. Without
+   `fixes_first` nothing changes, even if the target sets `[fixes]`.
+   Candle puts fixes of breakage or worse first, weighs wrong results 8,
+   breakage 4, error handling 2 and minor 1, and sets `radius = 1`. With
+   0.5, #4094, which fixes the CPU matmul that nearly every model uses,
+   still came after dozens of quicker fixes to one or two end points.
+   Reach doesn't set the lane: risk still chooses it, and a fix's weight
+   only orders the work within it.
+4. **Stacks and clusters.** A pull request comes after the bases it is
    stacked on, so a valued head pulls its bases forward, and each base says
    which pull request it comes before. The members of a duplicate cluster
    follow its first member, so duplicate work is reviewed together, with
    the evidence a reviewer needs to choose between them. Both rules stay
-   within the lane.
+   within the lane, and they apply after fixes are put first: a fix's
+   bases come before it, and the other members of its cluster follow it,
+   fixes or not.
 
 Most pull requests on most targets have no votes (on Candle in late
 November 2026, 388 of the 468 open pull requests had no reactions at all),
@@ -336,7 +359,7 @@ Candle's types:
 | `model-change` | Every file is an existing file under `candle-transformers/src/models/` or `candle-examples/examples/` |
 | `backend` | Adds a `candle-core/src/*_backend` directory |
 | `op-kernel` | Any file in `candle-core`'s ops, CPU code, backends or quantized code, the kernel crates, flash attention, or `candle-nn/src/ops.rs` |
-| `cpu-perf` | Any CPU kernel file, and a title that claims a speedup (`1.9x`, `faster`, `optimize`, `tok/s`, or an arrow such as `1.7GB -> 0.6GB`). Bodies aren't read: pull requests of every type quote benchmark numbers there |
+| `cpu-perf` | Any CPU kernel file, and a title that claims a speedup (`1.9x`, `faster`, `optimize`, `tok/s`, or an arrow such as `1.7GB -> 0.6GB`). Types don't read bodies, since pull requests of every type quote benchmark numbers there; what a body says about speed is shown as a [claim](#fixes-and-claims) instead |
 | `autograd-training` | `backprop.rs`, the optimizers or the variable map; or `backward` in the title, since backward passes for fused ops live in shared files such as `ops.rs` |
 | `onnx` | Any file in `candle-onnx/` |
 | `datasets` | Every file in `candle-datasets/` |
@@ -346,6 +369,63 @@ Candle's types:
 About a fifth of Candle's open pull requests get no type. Nearly all are
 small changes to core tensor code, `candle-nn` layers or example helpers,
 and go to the standard lane.
+
+## Fixes and claims
+
+**Fixes.** Types describe the area a pull request touches; whether it
+repairs something is a separate question, answered by `[fixes]`. A pull
+request is a fix when its title matches `title` and not `title_not`, unless
+every file it changes matches `outside` (Candle's tests, benchmarks, docs
+and CI), since "Fix a typo in the book" doesn't fix the library. Only the
+title counts: descriptions of features often mention the bugs they avoid.
+Candle's rule takes "fix" in any form, titles that start by returning an
+error, validating or honoring something, and symptoms such as NaN, panics
+or deadlocks; it leaves out titles that add a feature or support for
+something, even when they mention a fix.
+
+Each fix has one severity, from the most serious to the least:
+
+- *wrong results:* output that is wrong without any error, such as wrong
+  values or gradients, NaN or zero where a value belongs, or corrupted
+  data;
+- *breaks:* a panic, crash, hang, deadlock, leak, undefined behavior or
+  memory error, or a failure to build or run on a platform;
+- *error handling:* an error returned or reported better, validation
+  added, or a message fixed;
+- *minor:* warnings, lints, typos in code, or cosmetic output.
+
+The words for each live in the target's `[fixes.severity.<name>]`, as a
+`title` pattern and a `body` pattern. A fix has the most serious severity
+whose title pattern matches. When none matches, it has the most serious one
+whose body pattern matches the description, without the HTML comments of a
+template; when none matches either, it has `default`. Titles decide first
+because a title usually says what went wrong and a description also
+mentions what didn't. The report records which of the three decided, so a
+severity from the description or the default can be read with more doubt.
+
+**Claims.** With `[claims]`, the report reads what each title and
+description say about speed, hardware, benchmarks and tests. These are the
+author's claims, not facts the tool has checked, and the page words them
+that way ("The description says ..."). They don't affect the order.
+
+- *Speed:* up to three figures that compare two things: "1.9x faster",
+  "32% slower", "12 -> 9 ms", "from 20 to 43 tok/s", or the first row of a
+  Markdown table whose columns are before and after the change. A figure
+  with nothing to compare against ("45 tok/s") isn't one. The report notes
+  when a figure shows a slowdown, in words or because a time went up or a
+  rate went down, and when the description says speed is unchanged.
+- *Hardware:* the names in `[claims] hardware` that the text mentions, the
+  longest match first ("M2 Max" rather than "M2"). Case doesn't matter,
+  and a space or dash in a name matches a space, a dash or nothing.
+- *Benchmark:* benchmark output, a table of timings before and after, or
+  the word.
+- *Tests:* a statement that tests were run or added, or the command that
+  runs them. A box left unticked in a checklist doesn't count, since it is
+  what the template asks for rather than what was done.
+
+Speed measured by the tool itself, when it exists, will be shown next to
+these claims, starting with the fixes that come first: a fix to code most
+models use should be checked for its cost in speed.
 
 ## Topics
 
@@ -466,6 +546,17 @@ row of tabs, one subject each:
 | Issues | Open issues with fixes waiting to merge, grouped into problems, and the pull requests that fix them, smallest first |
 | Dependencies | Every dependency an open pull request bumps in a manifest, with what the revision requires now |
 | Repeated code | The families of repeated code, and the open pull requests that edit or add copies |
+
+Each row of the review order carries the reason for its place, with the
+parts of its score. For a target with `[fixes]` or `[claims]`, a row also
+has one short line on what it fixes and what its description says, such as
+"Fixes wrong results. Its blast radius is 233 end points. The description
+mentions M2 Max; no benchmark." For a fix that comes first, the reason
+for its place gives its severity, and its score shows its severity's
+weight and its blast radius as factors. The glossary explains both, and
+`analyze` and `related` give the same lines as text. `report.json` has each change's
+`fix` (its `severity` and where it came `from`) and `claims`, and
+`report.csv` has them in columns after the others.
 
 The topic filter applies to every tab at once, with counts such as "12 of
 102". A pull request chosen in one tab stays chosen in the others. The tab,
@@ -727,6 +818,8 @@ One crate, split into modules:
 | `fixes` | `fixes` edges from closing references and text |
 | `problems` | Issues that are one problem |
 | `scores` | Votes, effective size and the risk tier, with their parts |
+| `severity` | Which pull requests are fixes, and the severity of each |
+| `claims` | What a description says about speed, hardware, benchmarks and tests |
 | `order` | Lanes and the order within each lane |
 | `conflicts` | `git merge-tree` of each pull request onto the revision and of pairs whose changed lines touch, cached by what each merge depends on |
 | `checks` | The checks each open pull request breaks, with evidence |
@@ -775,7 +868,13 @@ document the schema:
 - `[risk]`: `careful`, `wide`, `small`, `low_types` and `depended_on`
 - `[lanes]`: `unbatched`; `[lanes.waiting]`: `drafts` and `labels`
 - `[stacks]`: `phrases`
-- `[rank]`: the exponents `votes`, `conflicts`, `replaced` and `hours`
+- `[fixes]`: `title`, `title_not`, `outside` and `default`;
+  `[fixes.severity.<name>]`: `title` and `body`, for `wrong-results`,
+  `breaks`, `error-handling` and `minor`
+- `[claims]`: `hardware`
+- `[rank]`: the exponents `votes`, `conflicts`, `replaced` and `hours`;
+  `fixes_first`, the least severity that puts a fix first, and `radius`;
+  `[rank.severity]`: a weight for each severity
 - `[repeats]`: `skip`, `similarity` and `min_tokens`
 - `[fork]`: `keep` and `[[fork.steps]]`; `[fork.sandbox]`: `image`,
   `pull`, `setup`, `env`, `fetch` and `network`
@@ -810,10 +909,11 @@ review time.
 - **Numbers named only in text.** `snapshot` fetches the issues GitHub says
   open pull requests close, but not numbers only named in text, which may
   be pull requests.
-- **More factors in the score.** Reach and unblocking (the pull requests
-  stacked on a change, the issues it closes) aren't factors yet. Reach is
-  risk as well as value, so putting it in the score would be the blended
-  number principle 1 rules out, unless the tier keeps choosing the lane.
+- **More factors in the score.** Unblocking (the pull requests stacked on
+  a change, the issues it closes) isn't a factor yet, and reach is one only
+  for fixes that come first. Reach is risk as well as value, so putting it
+  in the score would be the blended number principle 1 rules out, unless
+  the tier keeps choosing the lane, as it does for fixes.
   In a product, a constant multiplier changes no order, so weights must be
   exponents or factors of the form `1 + a log(x)`.
 - **Conflicts in tests.** About half of Candle's conflicting pairs conflict

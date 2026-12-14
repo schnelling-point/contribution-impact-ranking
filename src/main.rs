@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use contribution_impact_ranking::claims;
 use contribution_impact_ranking::classify::Classifier;
 use contribution_impact_ranking::codegraph;
 use contribution_impact_ranking::config::{Config, Repository};
@@ -576,6 +577,7 @@ fn build_report(
     let classifier = Classifier::new(&config, repo::tree_at(repo_path, &commit)?)?;
     let scorer = Scorer::new(&config)?;
     let topics = Topics::new(&config, &classifier)?;
+    let claims = claims::Reader::new(config.claims.as_ref())?;
     let mut items = store.items(&repo)?;
     for number in numbers {
         if !items
@@ -685,6 +687,7 @@ fn build_report(
         waiting: &config.lanes.waiting,
         stacks: &config.stacks,
         rank: &config.rank,
+        claims: &claims,
         items: &items,
         numbers,
         gathered: &gathered,
@@ -1373,6 +1376,32 @@ fn check_config(config_path: &Path, repo_path: &Path, rev: &str, list: bool) -> 
         println!("topics: one per type");
     } else {
         println!("topics: {}", topics.join(", "));
+    }
+    if let Some(fixes) = &config.fixes {
+        let ruled: Vec<&str> = fixes
+            .severity
+            .keys()
+            .map(|severity| severity.key())
+            .collect();
+        let first = match config.rank.fixes_first {
+            Some(least) => format!("; {} come first in their lane", least.and_worse()),
+            None => String::new(),
+        };
+        println!(
+            "fixes: rules for {}, otherwise {}{first}",
+            if ruled.is_empty() {
+                "no severity".to_string()
+            } else {
+                ruled.join(", ")
+            },
+            fixes.default.key()
+        );
+    }
+    if let Some(claims) = &config.claims {
+        println!(
+            "claims: {}",
+            counted(claims.hardware.len(), "hardware name")
+        );
     }
     Ok(ExitCode::SUCCESS)
 }

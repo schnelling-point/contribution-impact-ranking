@@ -16,11 +16,20 @@
 //! open changes it conflicts with, and the copies of repeated code it
 //! replaces, divided by its estimated review time. Each factor's exponent
 //! is set in the target's `[rank]`. Ties go to the quicker review, then
-//! to the older change, and drafts go last. Two rules then move changes,
-//! so that the order can be followed: the bases a change is stacked on
-//! come before it, so a valued head pulls its bases forward; and the other
-//! members of a duplicate cluster follow the first of them, so copies of
-//! the same work are reviewed together. Both rules stay within the lane.
+//! to the older change, and drafts go last.
+//!
+//! A target can put fixes first (`[rank] fixes_first`). Then the fixes at
+//! least that severe come before every other change in their lane, ordered
+//! among themselves by their score multiplied by their severity's weight
+//! and by a power of their blast radius, so a fix of wrong results that
+//! reaches most of the code comes before a fix to one model. The other
+//! changes follow in the usual order.
+//!
+//! Two rules then move changes, so that the order can be followed: the
+//! bases a change is stacked on come before it, so a valued head pulls its
+//! bases forward; and the other members of a duplicate cluster follow the
+//! first of them, so copies of the same work are reviewed together. Both
+//! rules stay within the lane.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -28,6 +37,7 @@ use serde::Serialize;
 
 use crate::config::Rank;
 use crate::scores::Tier;
+use crate::severity::Severity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,6 +104,10 @@ pub struct Candidate {
     /// Its duplicate cluster, as an id that is the same for every member
     /// of the cluster.
     pub cluster: Option<usize>,
+    /// The severity of what it fixes, if it is a fix.
+    pub fix: Option<Severity>,
+    /// The size of its blast radius, over every kind of end point.
+    pub radius: usize,
 }
 
 /// A change's score: `(1 + votes)^a x (1 + conflicts)^b x (1 +
@@ -108,8 +122,21 @@ pub fn score(votes: u64, conflicts: usize, replaced: usize, hours: f64, rank: &R
 }
 
 impl Candidate {
+    /// Whether it is a fix that comes first in its lane.
+    pub fn first(&self, rank: &Rank) -> bool {
+        self.fix.is_some_and(|severity| rank.first(severity))
+    }
+
+    /// Its score: [`score`], multiplied for a fix that comes first by its
+    /// severity's weight and by `(1 + radius)^r` (see [`Rank::fix_factor`]).
     pub fn score(&self, rank: &Rank) -> f64 {
-        score(self.votes, self.conflicts, self.replaced, self.hours, rank)
+        let score = score(self.votes, self.conflicts, self.replaced, self.hours, rank);
+        match self.fix {
+            Some(severity) if rank.first(severity) => {
+                score * rank.fix_factor(severity, self.radius)
+            }
+            _ => score,
+        }
     }
 }
 
@@ -120,6 +147,7 @@ pub fn review_order(candidates: &[Candidate], rank: &Rank) -> BTreeMap<Lane, Vec
     sorted.sort_by(|a, b| {
         a.draft
             .cmp(&b.draft)
+            .then(b.first(rank).cmp(&a.first(rank)))
             .then(b.score(rank).total_cmp(&a.score(rank)))
             .then(a.hours.total_cmp(&b.hours))
             .then(a.number.cmp(&b.number))
@@ -233,6 +261,8 @@ mod tests {
             replaced: 0,
             bases: Vec::new(),
             cluster: None,
+            fix: None,
+            radius: 0,
         }
     }
 
@@ -313,6 +343,7 @@ mod tests {
                 conflicts,
                 replaced,
                 hours,
+                ..Rank::default()
             };
             super::review_order(&candidates, &rank).remove(&Lane::Standard)
         };
@@ -393,5 +424,84 @@ mod tests {
         top.bases = vec![2];
         let order = standard(&[member(1), middle, top, member(4), candidate(5, 0, 0.5)]);
         assert_eq!(order, [1, 4, 2, 3, 5]);
+    }
+
+    /// Fixes first: wrong results and breaks count, error handling doesn't.
+    fn fixes_first() -> Rank {
+        Rank {
+            fixes_first: Some(Severity::Breaks),
+            radius: 0.5,
+            severity: crate::config::Weights {
+                wrong_results: 8.0,
+                breaks: 4.0,
+                error_handling: 2.0,
+                minor: 1.0,
+            },
+            ..Rank::default()
+        }
+    }
+
+    fn fix(number: u64, severity: Severity, radius: usize, hours: f64) -> Candidate {
+        Candidate {
+            fix: Some(severity),
+            radius,
+            ..candidate(number, 0, hours)
+        }
+    }
+
+    #[test]
+    fn without_fixes_first_a_fix_is_ordered_like_any_change() {
+        let candidates = [
+            candidate(1, 0, 0.1),
+            fix(2, Severity::WrongResults, 200, 1.0),
+            candidate(3, 2, 1.0),
+        ];
+        let plain: Vec<Candidate> = candidates
+            .iter()
+            .map(|c| Candidate {
+                fix: None,
+                radius: 0,
+                ..c.clone()
+            })
+            .collect();
+        assert_eq!(review_order(&candidates), review_order(&plain));
+        assert_eq!(review_order(&candidates)[&Lane::Standard], [1, 3, 2]);
+    }
+
+    #[test]
+    fn serious_fixes_come_first_by_severity_and_reach() {
+        let mut draft = fix(9, Severity::WrongResults, 200, 0.1);
+        draft.draft = true;
+        let candidates = [
+            // Quick, so first in the usual order.
+            candidate(1, 0, 0.05),
+            // Below the threshold, so in the usual order.
+            fix(2, Severity::ErrorHandling, 200, 0.5),
+            // 8 x (1 + 3)^0.5 / 1 h = 16.
+            fix(3, Severity::WrongResults, 3, 1.0),
+            // 4 x (1 + 99)^0.5 / 1 h = 40.
+            fix(4, Severity::Breaks, 99, 1.0),
+            // 8 x (1 + 0)^0.5 / 2 h = 4.
+            fix(5, Severity::WrongResults, 0, 2.0),
+            draft,
+        ];
+        let order = super::review_order(&candidates, &fixes_first());
+        assert_eq!(order[&Lane::Standard], [4, 3, 5, 1, 2, 9]);
+        assert_eq!(candidates[1].score(&fixes_first()), 2.0);
+        assert_eq!(candidates[2].score(&fixes_first()), 16.0);
+    }
+
+    #[test]
+    fn a_fix_that_comes_first_brings_its_bases_and_cluster() {
+        let mut head = fix(3, Severity::Breaks, 10, 1.0);
+        head.bases = vec![2];
+        head.cluster = Some(1);
+        let mate = Candidate {
+            cluster: Some(1),
+            ..candidate(4, 0, 5.0)
+        };
+        let candidates = [candidate(1, 3, 0.1), candidate(2, 0, 5.0), head, mate];
+        let order = super::review_order(&candidates, &fixes_first());
+        assert_eq!(order[&Lane::Standard], [2, 3, 4, 1]);
     }
 }

@@ -246,9 +246,15 @@ after = 120.0
 ```
 ````
 
-Until projects adopt the block, an optional LLM pass could pull claims
-from prose ("prefill up to 1.9x") into the same structure, marked as
-extracted rather than declared. The block's format is still open: TOML as
+The report already reads simple claims from prose with rules
+([claims](design.md#fixes-and-claims)): speed figures, hardware names, and
+whether a benchmark or tests are mentioned. They are shown, not scored. The
+first measurements would be for the fixes that come first in their lane: a
+fix to code that most models use should be checked for its cost in speed,
+and the result shown beside what its description says. Until projects
+adopt the block, an optional LLM pass could also pull claims from prose
+("prefill up to 1.9x") into the same structure, marked as extracted rather
+than declared. The block's format is still open: TOML as
 above, YAML, or parsing `llama-bench`-style tables directly.
 
 ## Calibrating risk against bugs raised

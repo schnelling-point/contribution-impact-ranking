@@ -92,7 +92,9 @@ paths = [
 ]
 
 # CPU kernels, with a title that claims a speedup or names an optimization.
-# Bodies are not read: they quote benchmark numbers in PRs of every type.
+# Types don't read bodies, since pull requests of every type quote
+# benchmark numbers there. What a body says about speed is shown on its
+# own instead (see [claims] below), without changing the type.
 [[types.cpu-perf]]
 match = "any"
 paths = [
@@ -143,6 +145,95 @@ title = '(?i)^bump\b|\(deps\)'
 [[types.docs]]
 match = "all"
 paths = ["candle-book/**", "**/*.md"]
+
+# Fixes: changes that repair something rather than add to it. A change is
+# a fix when its title matches `title` and not `title_not`, and it changes
+# something besides the files `outside` matches. Only titles count, since
+# the descriptions of features mention the bugs they avoid.
+#
+# Each fix has one severity, from the most serious to the least:
+#
+#   wrong-results    output that is wrong without any error: wrong values
+#                    or gradients, NaN or zero where a value belongs,
+#                    corrupted data
+#   breaks           a panic, crash, hang, deadlock, leak, undefined
+#                    behavior or memory error, or a failure to build or run
+#                    on a platform
+#   error-handling   an error returned or reported better, validation
+#                    added, a message fixed
+#   minor            warnings, lints, typos in code, cosmetic output
+#
+# A fix has the most serious severity whose `title` matches its title. If
+# none does, it has the most serious one whose `body` matches its
+# description, and if none does, `default`. The title comes first because
+# a description also mentions what the fix doesn't change. [rank] decides
+# which fixes come first in their lane.
+[fixes]
+# "Fix" in any form; a title that starts by returning an error, rejecting,
+# validating, honoring, bounding or guarding something ("Honor legacy ONNX
+# Clip bound attributes"); "instead of panicking"; or one that mentions a
+# symptom ("Clamping t5 hidden states to avoid F16 NaNs").
+title = '(?i)\b(bug|hot)?fix(es|ed|ing)?\b|^\W*([\w./() -]*:\s*)?(return(s|ing)?\s+(an?\s+)?errors?|reject|validate|honou?r|bound|guard|handle empty)\b|\binstead of (panick?ing|panics?|crash\w*|deadlock\w*|aborting)\b|\b(nans?|panic(s|king)?|crash(es)?|deadlocks?|overflow(s|ing)?|underflow|divide.by.zero|out.of.bounds|segfaults?|memory leak|wrong|incorrect(ly)?|broken|corrupt\w*|numerically stable|unblocks?)\b|\bbuilds? cleanly\b'
+# Features whose titles mention a fix: "feat(candle-nn): add PreallocKvCache
+# ... + fix BackpropOp leak", "fix(metal): add x86 Mac/Intel GPU support".
+# Speedups that call themselves fixes: "fix to_scalar issue of very high
+# latency".
+title_not = '(?i)^\W*(feat|add(s|ed)?)\b|\badds? [^,;]{0,40}\bsupport\b|\blatency\b'
+# Tests, benchmarks, docs and CI: "Fix test_gelu_operation precision on
+# Apple Silicon" changes only a test.
+outside = ["**/tests", "**/benches", "**/*.md", "candle-book", ".github"]
+# Most of Candle's fixes repair wrong results or breakage, so a fix that no
+# severity rule places is counted as breakage, and comes first.
+default = "breaks"
+
+# Wrong values, gradients, masks, RoPE, precision, strides and offsets,
+# races, and attributes or settings that a model or op ignores.
+[fixes.severity.wrong-results]
+title = '(?i)\b(wrong|incorrect(ly)?|silently|nans?|zero loss|gradients?|grads?|backward|rope|(causal |attention )?masks?|non-?contiguous|strided|offsets?|precision|numerically|correctness|corrupt\w*|races?|endianness|honou?r(s|ing)?|ignor(e|es|ing|ed)|garbage|random outputs?|divergen\w*|word.salad|mismatch\w*)\b'
+body = '(?i)\b(wrong|incorrect|bogus)( \w+){0,2} (results?|values?|outputs?|answers?|gradients?|numbers?|logits|tokens?|predictions?)\b|\b(silently|garbage|nans?|discrepanc\w*|returns? zeros?|all zeros|corrupt\w*|numerically)\b'
+
+# Builds and links that fail, leaks, hangs, crashes, memory errors, and ops
+# that fail on empty or zero-sized tensors. A panic in a title is more often
+# one that only bad arguments reach, which is error handling.
+[fixes.severity.breaks]
+title = '(?i)\b(fix(es|ed)?|broken|failing)\b[^:]*\bbuilds?\b|\bbuilds? (on|for|with|fail\w*|errors?|cleanly)\b|\b(compil(e|es|ing|ation)|link(s|ing|er)|leak\w*|deadlock\w*|hang(s|ing)?|recursion|crash\w*|segfault\w*|underflow|dividing by zero|undefined behaviou?r|unsound|illegal instruction|empty tensors?|zero.sized|unblocks?|cuda \d+|compatib\w*)\b'
+body = '(?i)\b(panic\w*|crash\w*|segfault\w*|deadlock\w*|hangs?|leak\w*|fail(s|ed|ing)? (to (build|compile|link|load|run)|when|on (cpu|cuda|metal|wasm\w*|mac\w*|linux|windows|apple|gpus?))|build (fails|failure|error)|compil(e|ation) error|undefined behaviou?r|out of memory|out.of.bounds|exceed\w* the|unreachable|illegal instruction|sigsegv|sigill|abort\w*)\b'
+
+[fixes.severity.error-handling]
+title = '(?i)\b(return(s|ing)?\s+(an?\s+)?errors?|errors?|reject\w*|validat\w*|check|panic\w*|context|diagnostic\w*|messages?)\b'
+body = '(?i)\b(return(s|ing)? an? errors?|instead of panick?ing|validat\w*|reject\w*)\b'
+
+[fixes.severity.minor]
+title = '(?i)\b(warnings?|clippy|lints?|typos?|spelling|cosmetic|formatting|rustfmt)\b'
+
+# Claims: what a title and description say about speed ("1.9x faster",
+# "12 -> 9 ms"), the hardware it was tested or measured on, benchmarks,
+# and tests. These are what the author wrote, not facts the tool checked,
+# and they don't change the order yet. Hardware is found by these names,
+# ignoring case; a space or dash in a name matches a space, a dash or
+# nothing ("RTX 4090" finds "rtx4090"), and a name that ends in a letter
+# may be followed by digits ("Graviton" finds "Graviton2").
+[claims]
+hardware = [
+  # NVIDIA
+  "A10G", "A100", "A6000", "B200", "GB10", "GB200", "H100", "H200", "L40S",
+  "P100", "T4", "V100", "Jetson", "Blackwell",
+  "RTX 2080", "RTX 2080 Ti", "RTX 3050", "RTX 3050 Ti", "RTX 3060",
+  "RTX 3070", "RTX 3080", "RTX 3090", "RTX 4060", "RTX 4070", "RTX 4080",
+  "RTX 4090", "RTX 5060", "RTX 5060 Ti", "RTX 5070", "RTX 5070 Ti",
+  "RTX 5080", "RTX 5090",
+  # AMD
+  "Radeon", "Instinct", "MI300X", "EPYC", "Ryzen", "Threadripper",
+  # Apple
+  "Apple Silicon", "MacBook", "Mac mini", "Mac Studio",
+  "M1", "M1 Pro", "M1 Max", "M1 Ultra", "M2", "M2 Pro", "M2 Max", "M2 Ultra",
+  "M3", "M3 Pro", "M3 Max", "M3 Ultra", "M4", "M4 Pro", "M4 Max", "M5",
+  "M5 Pro", "M5 Max",
+  # Intel and Arm
+  "Xeon", "Core i5", "Core i7", "Core i9", "Core Ultra", "Graviton",
+  "Cortex-A53", "Cortex-A55", "Cortex-A72", "Cortex-A76", "Raspberry Pi",
+  "Snapdragon", "Ampere Altra",
+]
 
 # Topics: tags people follow, which the report counts first and
 # filters every tab by. Types drive risk and lanes; topics only choose what
@@ -553,11 +644,29 @@ unbatched = ["cpu-perf"]
 # replaces with a shared version, which leaves less code to keep in step.
 # Hours are its estimated review time. Votes are squared: with an exponent
 # of 1, a vote only doubles a score.
+#
+# Fixes of wrong results and of breakage come first in their lane
+# (`fixes_first`), since an error in shared code reaches most models. Each
+# one's score is multiplied by its severity's weight, under
+# [rank.severity], and by (1 + blast radius)^radius, where its blast
+# radius counts the end points of every kind. With a radius of 1, reach
+# outweighs review time: a fix to code that every model uses comes ahead
+# of a quicker fix to one model. The other changes follow, ordered by
+# score alone. Measuring the speed of the broad fixes is still up to the
+# reviewer, and the page shows what each description says about it.
 [rank]
 votes = 2
 conflicts = 1
 replaced = 1
 hours = 1
+fixes_first = "breaks"
+radius = 1
+
+[rank.severity]
+wrong-results = 8
+breaks = 4
+error-handling = 2
+minor = 1
 
 # Repeated code: items in different files that are near-copies,
 # which one shared version could replace. Two items are copies when they

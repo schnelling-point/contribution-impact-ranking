@@ -16,6 +16,7 @@
 //! "addressing issue #3011". "Related issue: #N" is left out, because the
 //! issue is as often context as it is the request the change implements.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -106,6 +107,12 @@ static BETWEEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?i:[\s,]*(?:an
 /// An HTML comment, which Markdown doesn't show.
 static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<!--.*?-->").unwrap());
 
+/// The part of a description that Markdown shows: `text` without its HTML
+/// comments, where pull request templates keep their instructions.
+pub fn shown(text: &str) -> Cow<'_, str> {
+    COMMENT.replace_all(text, "")
+}
+
 /// Finds references to one repository's issues and pull requests.
 pub struct Finder {
     repo: String,
@@ -194,7 +201,7 @@ impl Finder {
     /// it refers to has merged, and text in an HTML comment isn't shown,
     /// so neither counts.
     pub fn declared(&self, text: &str, phrases: &[String]) -> Vec<u64> {
-        let text = COMMENT.replace_all(text, "");
+        let text = shown(text);
         let mut numbers = Vec::new();
         for line in text.lines() {
             let lead = DECLARING.captures(line).expect("matches any line");

@@ -7,12 +7,14 @@ use std::fmt::Write as _;
 
 use super::{BumpReport, ChangeReport, Report, TopicTag, ascii, numbered};
 use crate::checks::{self, Check, ClosedIssue, Edited};
+use crate::claims::Claims;
 use crate::codegraph::Language;
-use crate::config::Waiting;
+use crate::config::{Rank, Waiting};
 use crate::fixes::How;
 use crate::order::Lane;
 use crate::repeats::Added;
 use crate::scores::{self, Reason, Risk, Size, Tier, Votes};
+use crate::severity::{Fixing, Found};
 use crate::workgraph::{Evidence, Stack};
 
 pub fn text(report: &Report) -> String {
@@ -71,6 +73,10 @@ pub fn text(report: &Report) -> String {
         for text in describe(change) {
             line(&mut out, &text);
         }
+        let said = describe_fix_and_claims(change);
+        if !said.is_empty() {
+            line(&mut out, &format!("       {said}"));
+        }
         if let Some(radius) = describe_radius(change, &report.endpoints) {
             line(&mut out, &format!("       blast radius: {radius}"));
         }
@@ -103,10 +109,14 @@ pub fn text(report: &Report) -> String {
         line(
             &mut out,
             &format!(
-                "       lane {}, place {} of {in_lane}, score {:.3}{}",
+                "       lane {}, place {} of {in_lane}, score {:.3}{}{}",
                 change.lane.name(),
                 change.rank,
                 change.score,
+                match describe_first(change, &report.rank_weights) {
+                    Some(first) => format!("; {first}"),
+                    None => String::new(),
+                },
                 match change.waiting.as_slice() {
                     [] => String::new(),
                     reasons => format!("; waiting: {}", reasons.join(", ")),
@@ -476,6 +486,104 @@ fn describe(change: &ChangeReport) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// What a fix repairs, as a sentence: `Fixes wrong results.`, or where
+/// its severity came from when the title didn't give it.
+pub(super) fn describe_fix(fix: &Fixing) -> String {
+    let problem = fix.severity.problem();
+    match fix.from {
+        Found::Title => format!("Fixes {problem}."),
+        Found::Body => format!("Fixes {problem}, according to its description."),
+        Found::Default => format!("A fix of unknown severity, counted as {problem}."),
+    }
+}
+
+/// Why a change comes first in its lane, or `None` when it doesn't: `it
+/// fixes wrong results, and fixes of breakage or worse come first in their
+/// lane`.
+pub(super) fn describe_first(change: &ChangeReport, rank: &Rank) -> Option<String> {
+    let fix = change.fix?;
+    let least = rank.fixes_first?;
+    fix.severity.at_least(least).then(|| {
+        format!(
+            "it fixes {}, and {} come first in their lane",
+            fix.severity.problem(),
+            least.and_worse()
+        )
+    })
+}
+
+/// What a description says about speed, hardware, benchmarks and tests,
+/// as a sentence, or `None` when it says nothing about them: `The
+/// description says "1.9x faster", mentions M2 Max and RTX 4090, and
+/// mentions a benchmark.` A claim of speed or hardware without a benchmark
+/// is marked `no benchmark`.
+pub(super) fn describe_claims(claims: &Claims) -> Option<String> {
+    let and = |items: &[String]| match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let mut parts = Vec::new();
+    if !claims.speed.is_empty() {
+        let quoted: Vec<String> = claims.speed.iter().map(|f| format!("\"{f}\"")).collect();
+        // A figure in words already reads as slower; one across an arrow
+        // doesn't.
+        let worded = claims.speed.iter().any(|figure| {
+            let figure = figure.to_lowercase();
+            ["slower", "regression", "slowdown"]
+                .iter()
+                .any(|word| figure.contains(word))
+        });
+        let slower = match (claims.slower && !worded, quoted.len()) {
+            (false, _) => "",
+            (true, 1) => " (slower)",
+            (true, _) => " (at least one slower)",
+        };
+        parts.push(format!("says {}{slower}", and(&quoted)));
+    } else if claims.unchanged {
+        parts.push("says speed is unchanged".to_string());
+    }
+    if !claims.hardware.is_empty() {
+        parts.push(format!("mentions {}", and(&claims.hardware)));
+    }
+    let measured = !parts.is_empty();
+    if claims.benchmark {
+        parts.push("mentions a benchmark".to_string());
+    }
+    if claims.tests {
+        parts.push("says tests were run or added".to_string());
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let missing = if measured && !claims.benchmark {
+        "; no benchmark"
+    } else {
+        ""
+    };
+    Some(format!("The description {}{missing}.", and(&parts)))
+}
+
+/// A fix and the claims in its description, as one or more sentences:
+/// `Fixes wrong results. Its blast radius is 233 end points. The
+/// description mentions M2 Max; no benchmark.` Empty for a change that
+/// isn't a fix and says nothing.
+pub(super) fn describe_fix_and_claims(change: &ChangeReport) -> String {
+    let mut sentences = Vec::new();
+    if let Some(fix) = &change.fix {
+        sentences.push(describe_fix(fix));
+        let radius = change.radius();
+        sentences.push(format!(
+            "Its blast radius is {radius} end point{}.",
+            plural(radius)
+        ));
+    }
+    if let Some(claims) = change.claims.as_ref().and_then(describe_claims) {
+        sentences.push(claims);
+    }
+    sentences.join(" ")
 }
 
 /// `minijinja 2 to 3 in 2 manifests (main has 2)`, for each bump, where

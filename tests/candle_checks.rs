@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use contribution_impact_ranking::checks::{Check, ClosedIssue, Edited, NAMES};
+use contribution_impact_ranking::claims;
 use contribution_impact_ranking::classify::Classifier;
 use contribution_impact_ranking::config::Config;
 use contribution_impact_ranking::fixes::How;
@@ -54,6 +55,7 @@ fn built_with(change: impl FnOnce(&mut [Item])) -> (Report, Views) {
         waiting: &config.lanes.waiting,
         stacks: &config.stacks,
         rank: &config.rank,
+        claims: &claims::Reader::new(config.claims.as_ref()).unwrap(),
         items: &items.items,
         numbers: &[],
         gathered: &gathered,

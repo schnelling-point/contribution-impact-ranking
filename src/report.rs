@@ -17,6 +17,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::checks::{Check, Checker, Subject};
+use crate::claims::{self, Claims};
 use crate::classify::{Classifier, Touch};
 use crate::codegraph::CodeGraph;
 use crate::config::{Rank, Stacks, Waiting};
@@ -31,6 +32,7 @@ use crate::problems::{self, Problem};
 use crate::repeats::Repeats;
 use crate::repo::Facts;
 use crate::scores::{self, OwnLines, Risk, Scorer, Size, Votes};
+use crate::severity::Fixing;
 use crate::topics::Topics;
 use crate::workgraph::{self, Duplicate, Overlap, Stack, Work};
 
@@ -141,6 +143,10 @@ pub struct Rules {
     /// changes it is built on.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub declared: Vec<String>,
+    /// Whether the target has rules for which changes are fixes (`[fixes]`).
+    pub grades_fixes: bool,
+    /// Whether the target asks what descriptions claim (`[claims]`).
+    pub reads_claims: bool,
 }
 
 fn waits_for_nothing(waiting: &Waiting) -> bool {
@@ -195,8 +201,15 @@ pub struct ChangeReport {
     /// reported or not. Drafts otherwise go after ready changes, so a
     /// change stacked on it, or its duplicate cluster, moved it ahead.
     pub ahead_of_ready: bool,
-    /// The score its place comes from: see [`order::score`].
+    /// The score its place comes from: see [`Candidate::score`].
     pub score: f64,
+    /// Whether it is a fix, and how serious what it fixes is. A fix at
+    /// least as serious as `[rank] fixes_first` comes first in its lane.
+    pub fix: Option<Fixing>,
+    /// What its title and description say about speed, hardware,
+    /// benchmarks and tests, when the target asks (`[claims]`). These are
+    /// what the author wrote, not facts the tool checked.
+    pub claims: Option<Claims>,
     /// The branch it merges into, when that isn't the revision's branch:
     /// the branch it targets, or, when it targets another change's branch,
     /// the one that change merges into. It is compared with that branch,
@@ -257,6 +270,11 @@ impl ChangeReport {
 
     pub fn has_topic(&self, name: &str) -> bool {
         self.topics.iter().any(|t| t.name == name)
+    }
+
+    /// The size of its blast radius over every kind of end point.
+    pub fn radius(&self) -> usize {
+        self.reach.values().map(TouchedEndPoints::radius).sum()
     }
 }
 
@@ -357,6 +375,8 @@ pub struct Inputs<'a> {
     pub stacks: &'a Stacks,
     /// The exponents of the review order's factors (`[rank]`).
     pub rank: &'a Rank,
+    /// What reads the claims in titles and descriptions (`[claims]`).
+    pub claims: &'a claims::Reader,
     /// Every stored item of the repository, changes and issues.
     pub items: &'a [Item],
     /// The changes to report: these numbers, whatever their state, or
@@ -731,6 +751,8 @@ impl Report {
                 rank: 0,
                 ahead_of_ready: false,
                 score: 0.0,
+                fix: classification.fix,
+                claims: inputs.claims.read(item),
                 branch: gathered.branch(item.number).map(String::from),
                 conflicts: {
                     let mut others: Vec<u64> = conflicts.of(item.number).map(|(o, _)| o).collect();
@@ -758,15 +780,6 @@ impl Report {
             });
         }
 
-        for change in &mut reports {
-            change.score = order::score(
-                change.votes.total(),
-                change.conflicts.len(),
-                change.replaced,
-                change.size.hours,
-                inputs.rank,
-            );
-        }
         let candidates: Vec<Candidate> = reports
             .iter()
             .map(|change| Candidate {
@@ -782,8 +795,13 @@ impl Report {
                     .find(|stack| stack.number == change.number)
                     .map_or_else(Vec::new, |stack| stack.bases.clone()),
                 cluster: change.cluster,
+                fix: change.fix.map(|fix| fix.severity),
+                radius: change.radius(),
             })
             .collect();
+        for (change, candidate) in reports.iter_mut().zip(&candidates) {
+            change.score = candidate.score(inputs.rank);
+        }
         let lanes = order::review_order(&candidates, inputs.rank);
         // No change in the waiting lane counts as ready, so a draft there
         // is never ahead of a ready change.
@@ -929,6 +947,8 @@ impl Report {
                 unbatched: inputs.unbatched.to_vec(),
                 waiting: inputs.waiting.clone(),
                 declared: inputs.stacks.phrases.clone(),
+                grades_fixes: classifier.grades_fixes(),
+                reads_claims: inputs.claims.reads(),
             },
         };
         report.count_topics(topics);

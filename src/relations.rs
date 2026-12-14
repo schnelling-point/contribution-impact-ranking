@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use crate::order::Lane;
 use crate::report::{ChangeReport, Report};
+use crate::severity::Severity;
 use crate::workgraph::{Evidence, FileItem};
 
 /// One way a change relates to another, from the first change's side.
@@ -254,6 +255,8 @@ pub struct RelatedChange<'a> {
     pub lane: Lane,
     /// Its place in its lane's review order, from 1.
     pub rank: usize,
+    /// The severity of what it fixes, if it is a fix.
+    pub fix: Option<Severity>,
     /// Its own votes plus those of the open issues it fixes.
     pub votes: u64,
     /// Estimated review time, in hours.
@@ -288,6 +291,7 @@ impl<'a> Related<'a> {
                             draft: c.draft,
                             lane: c.lane,
                             rank: c.rank,
+                            fix: c.fix.map(|fix| fix.severity),
                             votes: c.votes.own + c.votes.inherited(),
                             hours: c.size.hours,
                             relations,

@@ -1445,6 +1445,8 @@ mod tests {
             rank,
             ahead_of_ready: false,
             score: 0.0,
+            fix: None,
+            claims: None,
             branch: None,
             conflicts: Vec::new(),
             conflicts_with_rev: false,

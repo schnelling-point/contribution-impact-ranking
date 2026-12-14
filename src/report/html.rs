@@ -16,9 +16,9 @@ use std::fmt::Write as _;
 
 use super::text::{
     describe_also, describe_classes, describe_closed, describe_duplicate, describe_edits,
-    describe_fixes, describe_hours, describe_radius, describe_reach, describe_reasons,
-    describe_shared, describe_stack, describe_too_large, describe_topics, describe_waiting,
-    review_time, why_duplicate,
+    describe_first, describe_fix_and_claims, describe_fixes, describe_hours, describe_radius,
+    describe_reach, describe_reasons, describe_shared, describe_stack, describe_too_large,
+    describe_topics, describe_waiting, review_time, why_duplicate,
 };
 use super::{BumpReport, BumpedDependency, ChangeReport, IssueReport, Report};
 use crate::checks::{self, Check};
@@ -29,6 +29,7 @@ use crate::fork::{BuildBreak, BuiltPlan};
 use crate::order::Lane;
 use crate::repeats::{Added, CodeCopy};
 use crate::scores::Tier;
+use crate::severity::Severity;
 use crate::together::{self as plans, Plan};
 use crate::topics;
 use crate::views::Views;
@@ -380,7 +381,7 @@ fn todo(out: &mut String, report: &Report) {
          (thumbs-up on the pull request and on the issues it fixes), the open pull requests they \
          <a href=\"#term-conflicts\">conflict</a> with, and the \
          <a href=\"#term-copies-replaced\">duplicated code</a> they remove, divided by their review \
-         time. Review time is estimated from \
+         time.{} Review time is estimated from \
          <a href=\"#term-effective-lines\">effective lines</a>: lines changed, weighted by file \
          type, at {:.0} an hour.{} Each term is explained under \
          <a href=\"#glossary\">How to read this report</a>, below these lists.</p>\n\
@@ -395,6 +396,14 @@ fn todo(out: &mut String, report: &Report) {
             ""
         },
         kinds(report, "or"),
+        match report.rank_weights.fixes_first {
+            Some(least) => format!(
+                " {} come first in each lane, ordered by <a href=\"#term-fixes\">severity</a> \
+                 and <a href=\"#term-reach\">blast radius</a> as well.",
+                capitalized(&least.and_worse())
+            ),
+            None => String::new(),
+        },
         report.lines_per_hour,
         match (report.changes.iter())
             .filter(|c| c.lane == Lane::Waiting)
@@ -419,14 +428,15 @@ fn todo(out: &mut String, report: &Report) {
             purpose(lane)
         );
         todo_list(out, report, numbers, NEXT, |change| {
-            let mut why = vec![
-                format!("place {}", change.rank),
-                format!(
-                    "{}, about {}",
-                    effective_lines(change.size.effective),
-                    review_time(&change.size)
-                ),
-            ];
+            let mut why = vec![format!("place {}", change.rank)];
+            if let Some(fix) = &change.fix {
+                why.push(format!("fixes {}", fix.severity.problem()));
+            }
+            why.push(format!(
+                "{}, about {}",
+                effective_lines(change.size.effective),
+                review_time(&change.size)
+            ));
             why.push(match change.votes.total() {
                 0 => "no votes".to_string(),
                 n => counted(n as usize, "vote"),
@@ -823,6 +833,10 @@ fn row(out: &mut String, report: &Report, change: &ChangeReport) {
             esc(&describe_topics(&change.topics))
         );
     }
+    let said = describe_fix_and_claims(change);
+    if !said.is_empty() {
+        let _ = write!(out, "<small>{}</small>", esc(&said));
+    }
     if !change.checks.is_empty() {
         let _ = write!(out, "<ul class=\"checks\">");
         for check in &change.checks {
@@ -932,8 +946,40 @@ fn row(out: &mut String, report: &Report, change: &ChangeReport) {
 /// 1, leaving out any factor whose exponent is 0: `(1 + 2 votes) x (1 + 3
 /// conflicts) over 1.6 h`, or `no votes or conflicts, over 12 min`. Copies
 /// replaced are mentioned only when there are some, since few changes
-/// replace any.
+/// replace any. A fix that comes first adds its severity's weight and its
+/// blast radius: `..., x 8 for wrong results x (1 + 233 end points)`.
 fn factors(report: &Report, change: &ChangeReport) -> String {
+    let product = product(report, change);
+    let weights = &report.rank_weights;
+    let Some(fix) = change.fix.filter(|fix| weights.first(fix.severity)) else {
+        return product;
+    };
+    let mut extra = Vec::new();
+    let weight = weights.severity.of(fix.severity);
+    if weight != 1.0 {
+        extra.push(format!("x {weight} for {}", fix.severity.problem()));
+    }
+    if weights.radius > 0.0 {
+        let radius = change.radius();
+        extra.push(format!(
+            "x (1 + {}){}",
+            counted(radius, "end point"),
+            if weights.radius == 1.0 {
+                String::new()
+            } else {
+                format!("<sup>{}</sup>", weights.radius)
+            }
+        ));
+    }
+    if extra.is_empty() {
+        product
+    } else {
+        format!("{product}, {}", extra.join(" "))
+    }
+}
+
+/// The factors of a change's score that every change has: see [`factors`].
+fn product(report: &Report, change: &ChangeReport) -> String {
     let weights = &report.rank_weights;
     let power = |exponent: f64| {
         if exponent == 1.0 {
@@ -998,15 +1044,19 @@ fn format_score(score: f64) -> String {
 }
 
 /// Why a change has its place in its lane: its score and the factors that
-/// make it up, and the rules that move it (after its bases, before the
-/// changes stacked on it, and next to its duplicates). Drafts go after
-/// ready changes unless one of those rules moves them ahead.
+/// make it up, whether it is a fix that comes first, and the rules that
+/// move it (after its bases, before the changes stacked on it, and next to
+/// its duplicates). Drafts go after ready changes unless one of those rules
+/// moves them ahead.
 fn why_place(report: &Report, change: &ChangeReport) -> String {
     let mut why = vec![format!(
         "score {}: {}",
         format_score(change.score),
         factors(report, change)
     )];
+    if let Some(first) = describe_first(change, &report.rank_weights) {
+        why.push(first);
+    }
     if change.conflicts_with_rev && report.rank_weights.conflicts > 0.0 {
         why.push(format!(
             "it conflicts with <code>{}</code>, so its conflicts with other pull requests can't be \
@@ -2445,6 +2495,34 @@ fn glossary(out: &mut String, report: &Report) {
         weights.replaced,
         weights.hours
     );
+    // How fixes come first, when the target puts them first.
+    let first = match weights.fixes_first {
+        None => String::new(),
+        Some(least) => {
+            let weighed: Vec<String> = (Severity::ALL.iter())
+                .filter(|severity| severity.at_least(least))
+                .map(|&severity| {
+                    format!("{} {}", severity.problem(), weights.severity.of(severity))
+                })
+                .collect();
+            let radius = if weights.radius > 0.0 {
+                format!(
+                    " and by (1 + blast radius){}, so that a fix that reaches much of the code \
+                     comes before one that reaches little",
+                    power(weights.radius)
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                " {} come first in their lane, before the other pull requests, and their score \
+                 is multiplied by the weight of their severity ({}){radius}. Among the other \
+                 pull requests, a fix is ordered like any change.",
+                capitalized(&least.and_worse()),
+                listed(&weighed)
+            )
+        }
+    };
     let careful = if rules.careful.is_empty() {
         "a careful file (this target names none)".to_string()
     } else {
@@ -2479,7 +2557,7 @@ fn glossary(out: &mut String, report: &Report) {
             format!("source files outside every end point, the {runs_on}, and careful files"),
         )
     };
-    let terms = [
+    let mut terms = vec![
         (
             "lane",
             "Lanes and places",
@@ -2488,10 +2566,10 @@ fn glossary(out: &mut String, report: &Report) {
                  to be reviewed in batches: several small changes read and merged in one \
                  sitting. Everything else goes to the standard lane{unbatched}.{} Within a lane, \
                  pull requests are ordered by score: {score}. Ties go to the quicker review, then \
-                 the older pull request, and drafts go last. Two rules then adjust the order: a \
-                 pull request comes after the ones it is stacked on, and the members of a cluster \
-                 of duplicates follow the first of them in the lane, so copies of the same work \
-                 are reviewed together. Each place comes with the reason for it.",
+                 the older pull request, and drafts go last.{first} Two rules then adjust the \
+                 order: a pull request comes after the ones it is stacked on, and the members of \
+                 a cluster of duplicates follow the first of them in the lane, so copies of the \
+                 same work are reviewed together. Each place comes with the reason for it.",
                 waiting_rule(report)
             ),
         ),
@@ -2650,6 +2728,57 @@ fn glossary(out: &mut String, report: &Report) {
             ),
         ),
     ];
+    // Fixes and claims, when the target asks for them, follow types.
+    let mut extra = Vec::new();
+    if rules.grades_fixes {
+        extra.push((
+            "fixes",
+            "Fixes and severity",
+            format!(
+                "A pull request is a fix when its title matches the target's rule for fixes, \
+                 unless every file it changes is one the target counts as outside the code, such \
+                 as docs, tests or CI. The description doesn't make a pull request a fix, since \
+                 descriptions of new features often mention the bugs they avoid. Each fix has \
+                 one severity, the most serious its rules find: wrong results (wrong output \
+                 without an error, such as wrong values or gradients, NaN, or corrupted data), \
+                 breakage (a panic, crash, hang, leak or memory error, or a failure to build or \
+                 run), error handling (an error returned or reported better, or validation \
+                 added), or a minor problem (warnings, lints, typos or cosmetic output). The \
+                 rules for the title decide first; when none matches, the rules for the \
+                 description decide, and when none of those matches either, the fix has the \
+                 target's default severity. Each row shows which.{}",
+                match weights.fixes_first {
+                    Some(least) => format!(
+                        " {} come first in their lane; see Lanes and places.",
+                        capitalized(&least.and_worse())
+                    ),
+                    None => String::new(),
+                }
+            ),
+        ));
+    }
+    if rules.reads_claims {
+        extra.push((
+            "claims",
+            "What the description says",
+            "What the title and description say about speed, hardware, benchmarks and tests. \
+             These are the author's claims, which this report doesn't check, and they don't \
+             affect the order. A speed figure compares two things, such as \"1.9x faster\", \
+             \"32% slower\", \"12 -> 9 ms\", or the first row of a table with columns before \
+             and after the change; at most three are shown. Hardware is found by the names in \
+             the target's list. A description mentions a benchmark when it shows benchmark \
+             output or a table of timings, or uses the word. It says tests were run or added \
+             when it says so in words or shows the command; a box left unticked in a \
+             checklist doesn't count. A claim of speed or hardware without a benchmark is \
+             marked \"no benchmark\"."
+                .to_string(),
+        ));
+    }
+    let at = terms
+        .iter()
+        .position(|(id, _, _)| *id == "types")
+        .map_or(0, |i| i + 1);
+    terms.splice(at..at, extra);
     let _ = writeln!(
         out,
         "<details id=\"glossary\" class=\"legend\" open><summary>How to read this report\

@@ -3,8 +3,8 @@
 //! change it relates to and how.
 
 use super::text::{
-    describe_check, describe_duplicate, describe_hours, describe_radius, describe_reach,
-    describe_risk, describe_size,
+    describe_check, describe_duplicate, describe_first, describe_fix_and_claims, describe_hours,
+    describe_radius, describe_reach, describe_risk, describe_size,
 };
 use super::{Report, ascii};
 use crate::proposed;
@@ -56,12 +56,20 @@ fn describe_asked(out: &mut String, related: &Related, report: &Report, asked: &
     line(
         2,
         &format!(
-            "lane {}, place {} of {} in review order",
+            "lane {}, place {} of {} in review order{}",
             change.lane.name(),
             change.rank,
-            asked.in_lane
+            asked.in_lane,
+            match describe_first(change, &report.rank_weights) {
+                Some(first) => format!("; {first}"),
+                None => String::new(),
+            }
         ),
     );
+    let said = describe_fix_and_claims(change);
+    if !said.is_empty() {
+        line(2, &said);
+    }
     line(2, &describe_risk(&change.risk));
     line(2, &describe_size(change));
     let mut reach = format!("reach {}", describe_reach(change));
@@ -147,11 +155,15 @@ fn tally(related: &[RelatedChange]) -> String {
     parts.join(", ")
 }
 
-/// `#123 Fused backward [standard lane, place 12, 3 votes, 2.1 h]`.
+/// `#123 Fused backward [standard lane, place 12, fixes wrong results, 3
+/// votes, 2.1 h]`.
 fn describe_other(other: &RelatedChange) -> String {
     let mut about = vec![format!("{} lane, place {}", other.lane.name(), other.rank)];
     if other.draft {
         about.push("draft".into());
+    }
+    if let Some(severity) = other.fix {
+        about.push(format!("fixes {}", severity.problem()));
     }
     if other.votes > 0 {
         let s = if other.votes == 1 { "" } else { "s" };

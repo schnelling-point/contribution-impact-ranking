@@ -8,6 +8,7 @@ use super::text::{
     describe_reasons, describe_topics,
 };
 use super::{Report, ascii, numbered};
+use crate::claims::Claims;
 use crate::order::Lane;
 
 const COLUMNS: &[&str] = &[
@@ -51,6 +52,14 @@ const COLUMNS: &[&str] = &[
     "check_evidence",
     "additions",
     "deletions",
+    "fix_severity",
+    "fix_severity_from",
+    "claimed_speed",
+    "claimed_slower",
+    "claimed_unchanged",
+    "claimed_hardware",
+    "claimed_benchmark",
+    "claimed_tests",
 ];
 
 pub fn csv(report: &Report) -> String {
@@ -67,6 +76,11 @@ pub fn csv(report: &Report) -> String {
                 .stack(*number)
                 .map_or_else(String::new, |stack| numbered(&stack.bases));
             let flag = |on: bool| if on { "yes" } else { "no" }.to_string();
+            // Without `[claims]`, the claims columns are empty rather
+            // than "no".
+            let claimed = |field: &dyn Fn(&Claims) -> String| {
+                change.claims.as_ref().map(field).unwrap_or_default()
+            };
             let checks: Vec<&str> = change.checks.iter().map(|c| c.name()).collect();
             let evidence: Vec<String> = change
                 .checks
@@ -120,6 +134,18 @@ pub fn csv(report: &Report) -> String {
                     evidence.join(" | "),
                     change.additions.to_string(),
                     change.deletions.to_string(),
+                    change
+                        .fix
+                        .map_or_else(String::new, |fix| fix.severity.key().to_string()),
+                    change
+                        .fix
+                        .map_or_else(String::new, |fix| fix.from.key().to_string()),
+                    claimed(&|c| c.speed.join("; ")),
+                    claimed(&|c| flag(c.slower)),
+                    claimed(&|c| flag(c.unchanged)),
+                    claimed(&|c| c.hardware.join(", ")),
+                    claimed(&|c| flag(c.benchmark)),
+                    claimed(&|c| flag(c.tests)),
                 ],
             );
         }

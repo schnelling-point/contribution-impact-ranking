@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use contribution_impact_ranking::claims;
 use contribution_impact_ranking::classify::Classifier;
 use contribution_impact_ranking::config::Config;
 use contribution_impact_ranking::fixtures::{Fixture, GitFixture};
@@ -57,6 +58,7 @@ fn report() -> Report {
         waiting: &config.lanes.waiting,
         stacks: &config.stacks,
         rank: &config.rank,
+        claims: &claims::Reader::new(config.claims.as_ref()).unwrap(),
         items: &items.items,
         numbers: &[],
         gathered: &gathered,

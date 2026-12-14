@@ -15,7 +15,11 @@ For each open pull request it works out:
   depend on them, are its blast radius. Reach shows how far a mistake could
   spread, but it doesn't set the lane.
 - **Value.** Thumbs-up reactions on the pull request and on the open issues
-  it fixes.
+  it fixes. A target can also say which pull requests are fixes, by their
+  titles, and how serious each fix is: wrong results, breakage, error
+  handling or minor. What a description says about speed, the hardware it
+  was tested on, benchmarks and tests is shown as the author's claim; it
+  doesn't change the order.
 - **Relations to other open work.** Duplicates, pull requests that edit the
   same functions or declarations, merge conflicts between open pull
   requests, stacked series, and the issues each one fixes.
@@ -23,8 +27,11 @@ For each open pull request it works out:
   on what it edits: fast, standard or careful, plus a waiting lane for drafts
   and blocked work. Within a lane,
   the order is a score of votes, conflicts with other open work and
-  duplicated code removed, divided by estimated review time. Base pull
-  requests come before the ones stacked on them.
+  duplicated code removed, divided by estimated review time. A target can
+  put fixes first: those at least as serious as a level it sets come
+  before the rest of their lane, with their score weighted by severity and
+  blast radius, so a fix to code that most of the project uses comes
+  early. Base pull requests come before the ones stacked on them.
 
 The result is a static HTML page, with CSV and JSON alongside. Reports for
 the current targets are rebuilt daily:
@@ -115,9 +122,10 @@ unless the target's config allows it.
 
 Add a TOML file to `targets/`. It names the repository and branch, the end
 points that reach is counted in (Candle's models and backends, Mathlib's
-areas), path rules for change types, topics, lane settings and ranking
-weights. The two existing files are commented examples. Validate a new one
-with:
+areas), path rules for change types, topics, lane settings, ranking
+weights, and optionally the rules for fixes and the hardware names that
+descriptions are searched for. The two existing files are commented
+examples. Validate a new one with:
 
 ```sh
 cargo run -- check-config targets/<owner>-<name>.toml --repo <clone> --rev origin/main

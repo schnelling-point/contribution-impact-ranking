@@ -2,6 +2,7 @@
 //! and issues by impact (risk and value). See `docs/design.md`.
 
 pub mod checks;
+pub mod claims;
 pub mod classify;
 pub mod codegraph;
 pub mod config;
@@ -26,6 +27,7 @@ pub mod repeats;
 pub mod repo;
 pub mod report;
 pub mod scores;
+pub mod severity;
 pub mod site;
 pub mod snapshot;
 pub mod store;

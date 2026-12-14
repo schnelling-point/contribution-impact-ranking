@@ -1,5 +1,7 @@
 //! Types and reach by path: what kind of change a change is, and which end
-//! points its files are in, judged from its file paths and title.
+//! points its files are in, judged from its file paths and title. Whether
+//! it is a fix, and how serious, is judged here too (see
+//! [`crate::severity`]).
 //!
 //! Everything is compared with one base tree, the tree at the revision: an
 //! end point that the tree lacks is one the change adds. A change made
@@ -20,12 +22,14 @@ use regex::Regex;
 use crate::config::{self, Config, EndpointMatcher, MatchMode, TypeRule, matches_within};
 use crate::model::{ChangedFile, FileStatus, Item};
 use crate::repo::{Facts, Tree};
+use crate::severity::{Fixing, Grader};
 
 pub struct Classifier {
     tree: Tree,
     kinds: Vec<Kind>,
     types: Vec<(String, Vec<Rule>)>,
     machines: Vec<Machine>,
+    grader: Grader,
 }
 
 struct Machine {
@@ -55,6 +59,8 @@ pub struct Classification {
     /// The types that apply, by name.
     pub types: Vec<Type>,
     pub reach: Reach,
+    /// Whether it is a fix, and how serious what it fixes is.
+    pub fix: Option<Fixing>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,7 +165,13 @@ impl Classifier {
             kinds,
             types,
             machines,
+            grader: Grader::new(config.fixes.as_ref())?,
         })
+    }
+
+    /// Whether the target has rules for which changes are fixes.
+    pub fn grades_fixes(&self) -> bool {
+        self.grader.any()
     }
 
     /// Every type's name, in the config's order.
@@ -300,7 +312,11 @@ impl Classifier {
                     .or_insert(Touch::Edits);
             }
         }
-        Classification { types, reach }
+        Classification {
+            types,
+            reach,
+            fix: self.grader.grade(item),
+        }
     }
 
     /// The end points that `files` are in, and the files in none. An end

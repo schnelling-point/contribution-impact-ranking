@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::ItemKind;
 use crate::project::BoardRef;
 use crate::repo::Tree;
+use crate::severity::Severity;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +46,14 @@ pub struct Config {
     /// accelerator.
     #[serde(default)]
     pub machines: BTreeMap<String, Machine>,
+    /// Which changes are fixes, and how serious what each fixes is. Without
+    /// it, no change is a fix.
+    #[serde(default)]
+    pub fixes: Option<Fixes>,
+    /// What descriptions say about speed, hardware, benchmarks and tests.
+    /// Without it, descriptions aren't read for these.
+    #[serde(default)]
+    pub claims: Option<Claims>,
     /// How much each class of file weighs in effective size.
     #[serde(default)]
     pub size: Size,
@@ -284,6 +293,11 @@ pub struct Stacks {
 /// `(1 + replaced)^replaced` and `1 / hours^hours`, where the exponents are
 /// these fields, each from 0 to 10. An exponent of 0 leaves its factor out,
 /// and one above 10 could make the product overflow.
+///
+/// With `fixes_first`, the fixes at least that severe come first in their
+/// lane, each with that product multiplied by its severity's weight and by
+/// `(1 + blast radius)^radius`. The other changes follow, ordered by the
+/// product alone.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rank {
@@ -303,11 +317,36 @@ pub struct Rank {
     /// The exponent for its estimated review time in hours.
     #[serde(default = "Rank::one")]
     pub hours: f64,
+    /// The least severity that puts a fix first in its lane. Without it,
+    /// fixes are ordered as other changes are.
+    #[serde(default)]
+    pub fixes_first: Option<Severity>,
+    /// The exponent for the blast radius of a fix that comes first: the
+    /// end points it edits that the revision still has, plus those it
+    /// reaches, over every kind. 0 leaves the factor out.
+    #[serde(default)]
+    pub radius: f64,
+    /// What each severity multiplies the score of a fix that comes first
+    /// by.
+    #[serde(default)]
+    pub severity: Weights,
 }
 
 impl Rank {
     fn one() -> f64 {
         1.0
+    }
+
+    /// Whether a fix of this severity comes first in its lane.
+    pub fn first(&self, severity: Severity) -> bool {
+        self.fixes_first
+            .is_some_and(|least| severity.at_least(least))
+    }
+
+    /// What the score of a fix that comes first is multiplied by: its
+    /// severity's weight times `(1 + radius)^radius`.
+    pub fn fix_factor(&self, severity: Severity, radius: usize) -> f64 {
+        self.severity.of(severity) * (1.0 + radius as f64).powf(self.radius)
     }
 }
 
@@ -318,8 +357,101 @@ impl Default for Rank {
             conflicts: 1.0,
             replaced: 1.0,
             hours: 1.0,
+            fixes_first: None,
+            radius: 0.0,
+            severity: Weights::default(),
         }
     }
+}
+
+/// A weight for each severity, 1 unless set.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Weights {
+    #[serde(default = "Rank::one")]
+    pub wrong_results: f64,
+    #[serde(default = "Rank::one")]
+    pub breaks: f64,
+    #[serde(default = "Rank::one")]
+    pub error_handling: f64,
+    #[serde(default = "Rank::one")]
+    pub minor: f64,
+}
+
+impl Weights {
+    pub fn of(&self, severity: Severity) -> f64 {
+        match severity {
+            Severity::WrongResults => self.wrong_results,
+            Severity::Breaks => self.breaks,
+            Severity::ErrorHandling => self.error_handling,
+            Severity::Minor => self.minor,
+        }
+    }
+}
+
+impl Default for Weights {
+    fn default() -> Self {
+        Self {
+            wrong_results: 1.0,
+            breaks: 1.0,
+            error_handling: 1.0,
+            minor: 1.0,
+        }
+    }
+}
+
+/// Which changes are fixes, and how serious what each fixes is (see
+/// [`crate::severity`]). A change is a fix when its title matches `title`
+/// and not `title_not`, and it changes something besides the files
+/// `outside` matches.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fixes {
+    /// A regular expression the title of a fix matches.
+    pub title: String,
+    /// A regular expression the title of a fix doesn't match.
+    pub title_not: Option<String>,
+    /// Patterns for files outside the library, such as docs, tests and CI.
+    /// A change to nothing but these is not a fix of the library, whatever
+    /// its title says.
+    #[serde(default)]
+    pub outside: Vec<String>,
+    /// The severity of a fix that no rule in `severity` places.
+    #[serde(default = "Fixes::default_severity")]
+    pub default: Severity,
+    /// The rules that find each severity.
+    #[serde(default)]
+    pub severity: BTreeMap<Severity, SeverityRule>,
+}
+
+impl Fixes {
+    fn default_severity() -> Severity {
+        Severity::ErrorHandling
+    }
+}
+
+/// What finds a severity: a regular expression for the title, one for the
+/// description, or both. A fix has the most serious severity whose `title`
+/// matches its title, or, if none does, the most serious whose `body`
+/// matches its description.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeverityRule {
+    pub title: Option<String>,
+    pub body: Option<String>,
+}
+
+/// What descriptions say about speed, hardware, benchmarks and tests (see
+/// [`crate::claims`]). Speed figures, benchmarks and tests are found the
+/// same way for every target; hardware is found by name.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claims {
+    /// Names of hardware, such as `A100` or `M2 Max`, found in the title
+    /// and description ignoring case. A space or dash in a name matches a
+    /// space, a dash or nothing.
+    #[serde(default)]
+    pub hardware: Vec<String>,
 }
 
 /// Effective size: lines changed, each weighted by the class of its file.
@@ -816,15 +948,47 @@ impl Config {
             conflicts,
             replaced,
             hours,
+            fixes_first,
+            radius,
+            severity,
         } = self.rank;
         for (name, exponent) in [
             ("votes", votes),
             ("conflicts", conflicts),
             ("replaced", replaced),
             ("hours", hours),
+            ("radius", radius),
         ] {
             if !(0.0..=10.0).contains(&exponent) {
                 problems.push(problem(format!("rank.{name}"), "must be from 0 to 10"));
+            }
+        }
+        for level in Severity::ALL {
+            let weight = severity.of(level);
+            if !(weight > 0.0 && weight <= 1000.0) {
+                problems.push(problem(
+                    format!("rank.severity.{}", level.key()),
+                    "must be above 0 and at most 1000",
+                ));
+            }
+        }
+        if fixes_first.is_some() && self.fixes.is_none() {
+            problems.push(problem(
+                "rank.fixes_first",
+                "is set, but there is no [fixes] to say which changes are fixes",
+            ));
+        }
+        if let Some(fixes) = &self.fixes {
+            Self::check_fixes(fixes, anywhere, &mut problems);
+        }
+        if let Some(claims) = &self.claims {
+            for (i, name) in claims.hardware.iter().enumerate() {
+                if !name.chars().any(char::is_alphanumeric) {
+                    problems.push(problem(
+                        format!("claims.hardware[{i}]"),
+                        "has no letters or digits",
+                    ));
+                }
             }
         }
         for (i, name) in self.repeats.skip.iter().enumerate() {
@@ -899,6 +1063,36 @@ impl Config {
             Ok(endpoints)
         } else {
             Err(problems)
+        }
+    }
+
+    fn check_fixes(fixes: &Fixes, anywhere: Option<&[&str]>, problems: &mut Vec<Problem>) {
+        compile_all(
+            "fixes",
+            "outside",
+            &fixes.outside,
+            anywhere,
+            NOTHING,
+            problems,
+        );
+        for (key, pattern) in [
+            ("title", Some(&fixes.title)),
+            ("title_not", fixes.title_not.as_ref()),
+        ] {
+            if let Some(Err(err)) = pattern.map(|p| title_regex(p)) {
+                problems.push(problem(format!("fixes.{key}"), err));
+            }
+        }
+        for (severity, rule) in &fixes.severity {
+            let at = format!("fixes.severity.{}", severity.key());
+            if rule.title.is_none() && rule.body.is_none() {
+                problems.push(problem(&at, "sets neither `title` nor `body`"));
+            }
+            for (key, pattern) in [("title", &rule.title), ("body", &rule.body)] {
+                if let Some(Err(err)) = pattern.as_deref().map(title_regex) {
+                    problems.push(problem(format!("{at}.{key}"), err));
+                }
+            }
         }
     }
 
@@ -1481,6 +1675,68 @@ mod tests {
         assert!(config.lanes.unbatched.is_empty());
         assert!(!config.lanes.waiting.any());
         assert!(config.stacks.phrases.is_empty());
+    }
+
+    #[test]
+    fn fixes_claims_and_their_ranking_are_checked() {
+        let problems = check(&format!(
+            "{HEADER}
+            [endpoints.models]
+            paths = [\"models/*\"]
+            [fixes]
+            title = '(?i)\\bfix'
+            title_not = '('
+            outside = [\"docs\"]
+            [fixes.severity.breaks]
+            body = '[a-'
+            [fixes.severity.minor]
+            [claims]
+            hardware = [\"M2 Max\", \" - \"]
+            [rank]
+            radius = 11
+            [rank.severity]
+            wrong-results = 0"
+        ))
+        .unwrap_err();
+        assert_eq!(
+            locations(&problems),
+            [
+                "rank.radius",
+                "rank.severity.wrong-results",
+                "fixes.outside[0]",
+                "fixes.title_not",
+                "fixes.severity.breaks.body",
+                "fixes.severity.minor",
+                "claims.hardware[1]",
+            ]
+        );
+        // Fixes can't come first without rules for which changes are fixes.
+        let problems = check(&format!(
+            "{HEADER}
+            [endpoints.models]
+            paths = [\"models/*\"]
+            [rank]
+            fixes_first = \"breaks\""
+        ))
+        .unwrap_err();
+        assert_eq!(locations(&problems), ["rank.fixes_first"]);
+        // A severity that isn't one of the four doesn't parse.
+        assert!(
+            Config::parse(&format!(
+                "{HEADER}[endpoints.models]\npaths = [\"models/*\"]\n\
+                 [fixes]\ntitle = 'fix'\n[fixes.severity.severe]\ntitle = 'x'\n"
+            ))
+            .is_err()
+        );
+        // Left out, these sections take their defaults: nothing is a fix,
+        // no fix comes first, and every severity weighs 1.
+        let config = Config::parse(&format!(
+            "{HEADER}[endpoints.models]\npaths = [\"models/*\"]"
+        ))
+        .unwrap();
+        assert!(config.fixes.is_none() && config.claims.is_none());
+        assert_eq!(config.rank, Rank::default());
+        assert!(!config.rank.first(Severity::WrongResults));
     }
 
     #[test]
