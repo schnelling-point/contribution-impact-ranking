@@ -11,16 +11,16 @@
 //! Text from GitHub is escaped and non-ASCII characters become character
 //! references, so the page is pure ASCII.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use super::text::{
-    describe_also, describe_classes, describe_closed, describe_duplicate, describe_edits,
-    describe_first, describe_fix_and_claims, describe_fixes, describe_hours, describe_radius,
-    describe_reach, describe_reasons, describe_shared, describe_stack, describe_too_large,
-    describe_topics, describe_waiting, review_time, why_duplicate,
+    describe_also, describe_claims, describe_classes, describe_closed, describe_duplicate,
+    describe_edits, describe_first, describe_fix, describe_fixes, describe_hours, describe_radius,
+    describe_reasons, describe_shared, describe_stack, describe_too_large, describe_topics,
+    describe_waiting, review_time, why_duplicate,
 };
-use super::{BumpReport, BumpedDependency, ChangeReport, IssueReport, Report};
+use super::{BumpReport, BumpedDependency, ChangeReport, IssueReport, Report, numbered};
 use crate::checks::{self, Check};
 use crate::codegraph::Language;
 use crate::conflicts::Conflict;
@@ -33,25 +33,23 @@ use crate::severity::Severity;
 use crate::together::{self as plans, Plan};
 use crate::topics;
 use crate::views::Views;
-use crate::workgraph::{Overlap, Stack};
+use crate::workgraph::Stack;
 
 use anyhow::Result;
+use serde::Serialize;
 
 /// The page's script. It draws the views from the `#views-data` JSON into
 /// each tab's `#app-*` box, and runs the tabs, the topic filter and the
 /// lane picker.
 const SCRIPT: &str = include_str!("views.js");
 
-/// What each lane is for.
+/// What each lane is for, in a few words.
 fn purpose(lane: Lane) -> &'static str {
     match lane {
-        Lane::Fast => "Low risk, reviewed in batches.",
-        Lane::Standard => "Medium risk, plus low-risk changes that should not be batched.",
-        Lane::Careful => "High risk: changes to careful files, or edits to many end points.",
-        Lane::Waiting => {
-            "Not ready for review, regardless of risk: waiting on the author, another \
-                          pull request or a decision."
-        }
+        Lane::Fast => "Low risk. Review several at a sitting.",
+        Lane::Standard => "Medium risk, and low-risk changes that need a review of their own.",
+        Lane::Careful => "High risk: careful files, or many end points at once.",
+        Lane::Waiting => "Not ready: waiting on the author, another pull request or a decision.",
     }
 }
 
@@ -71,21 +69,25 @@ fn waiting_rule(report: &Report) -> String {
     })
 }
 
-/// The page's tabs, as id and name. Some tabs show a count of what they
+/// The page's tabs, as id and name. The bar shows the first [`MAIN_TABS`]
+/// and folds the rest into a menu. Some tabs show a count of what they
 /// list beside the name (see `html`).
 const TABS: &[(&str, &str)] = &[
     ("overview", "Overview"),
     ("review", "Review order"),
     ("together", "Merge together"),
+    ("reach", "Reach map"),
     ("checks", "Checks"),
     ("graph", "Work graph"),
     ("duplicates", "Duplicates"),
     ("stacks", "Stacks"),
-    ("reach", "Reach map"),
     ("issues", "Issues"),
     ("dependencies", "Dependencies"),
     ("repeats", "Repeated code"),
 ];
+
+/// How many of [`TABS`] the bar always shows.
+const MAIN_TABS: usize = 4;
 
 pub fn html(report: &Report, views: &Views) -> Result<String> {
     let mut out = String::new();
@@ -97,9 +99,7 @@ pub fn html(report: &Report, views: &Views) -> Result<String> {
          <title>{repo} review order</title>\n<style>\n{STYLE}</style>\n</head>\n<body>\n"
     );
     let mut facts = format!(
-        "{} and {} with fixes, compared with <code>{}</code> (<code>{}</code>)",
-        counted(report.changes.len(), "pull request"),
-        counted(report.issues.len(), "open issue"),
+        "Compared with <code>{}</code> (<code>{}</code>)",
         esc(&report.rev),
         esc(report.short_commit())
     );
@@ -112,8 +112,9 @@ pub fn html(report: &Report, views: &Views) -> Result<String> {
     }
     let _ = writeln!(
         out,
-        "<header class=\"masthead\">\n<h1>{repo}: open pull requests in review order</h1>\n\
-         <p>{facts}.</p>\n</header>"
+        "<header class=\"top\">\n<h1><a href=\"https://github.com/{repo}/pulls\">{repo}</a></h1>\n\
+         <p class=\"lead\">{}</p>\n<p class=\"stamp\">{facts}.</p>\n</header>",
+        lead(report)
     );
     let counts: BTreeMap<&str, usize> = [
         ("review", report.changes.len()),
@@ -130,9 +131,15 @@ pub fn html(report: &Report, views: &Views) -> Result<String> {
     .into();
     let _ = writeln!(
         out,
-        "<div class=\"bar\">\n<nav class=\"tabs\" aria-label=\"Report\">"
+        "<div class=\"bar\">\n<div class=\"bar-in\">\n<nav class=\"tabs\" aria-label=\"Report\">"
     );
-    for (id, name) in TABS {
+    for (i, (id, name)) in TABS.iter().enumerate() {
+        if i == MAIN_TABS {
+            let _ = writeln!(
+                out,
+                "<details class=\"more\"><summary>More</summary>\n<div class=\"menu\">"
+            );
+        }
         let count = counts
             .get(id)
             .map(|n| format!(" <span class=\"count\">{n}</span>"))
@@ -141,44 +148,48 @@ pub fn html(report: &Report, views: &Views) -> Result<String> {
     }
     let _ = writeln!(
         out,
-        "</nav>\n<div id=\"controls\" hidden></div>\n</div>\n<main>"
+        "</div>\n</details>\n</nav>\n<div id=\"controls\" hidden></div>\n</div>\n</div>\n<main>"
     );
+    help(&mut out, report);
     overview(&mut out, report);
     let _ = writeln!(
         out,
-        "<section id=\"review\" class=\"tab\">\n<h2>Review order</h2>\n<p class=\"intro\">Three \
-         queues, each reviewed from the top{}. Risk decides the lane. Within a lane, pull requests \
-         are ordered by a score that rises with votes, conflicts with other pull requests and \
-         duplicated code removed, and falls with review time. A pull request always comes after \
-         the ones it is stacked on.{}</p>\n<div id=\"lanes\"></div>",
-        if has_waiting_lane(report) {
-            ", plus a separate waiting lane"
-        } else {
-            ""
-        },
-        waiting_rule(report)
+        "<section id=\"review\" class=\"tab\">\n<h2 class=\"hide\">Review order</h2>\n\
+         <div id=\"lanes\"></div>\n<div id=\"app-review\" class=\"app\" hidden></div>\n\
+         <noscript><p>The review order needs JavaScript. The file <code>report.csv</code> beside \
+         this page has the same rows.</p></noscript>\n</section>"
     );
-    for lane in report.lanes_shown() {
-        lane_table(&mut out, report, lane);
-    }
-    let _ = writeln!(out, "</section>");
     together(&mut out, report);
+    view(
+        &mut out,
+        "reach",
+        "Reach map",
+        &format!(
+            "The code's end points{} by directory. For the chosen pull request, + marks those it \
+             adds, ~ those it edits, and &gt; those that {}.",
+            kinds(report, "and"),
+            match report.graph.language {
+                Language::Rust => "use its code",
+                Language::Lean => "import it",
+            }
+        ),
+    );
     principles(&mut out, report);
     view(
         &mut out,
         "graph",
         "Work graph",
         "Pull requests connected by stacks, fixes and duplicates, largest groups first. Solid \
-         arrows run from a base pull request to the one stacked on it, dashed arrows from a pull \
-         request to an issue it fixes, and dotted boxes enclose a cluster of duplicates. Click a \
-         pull request to select it, or a dashed node to expand it.",
+         arrows run from a base to the pull request stacked on it, dashed ones to an issue it \
+         fixes, and dotted boxes hold a cluster of duplicates. Click a node to choose it, or a \
+         dashed one to expand it.",
     );
     let _ = writeln!(
         out,
         "<section id=\"duplicates\" class=\"tab\">\n<h2>Duplicates</h2>\n<p class=\"intro\">Pull \
          requests that look like the same work, and the files they change in common: a Venn \
-         diagram for two or three, an UpSet plot for more. Choose a cluster or a pair, then a \
-         region to see its files. Usually only one pull request in a cluster should be kept.</p>\n\
+         diagram for two or three, an UpSet plot for more. Usually only one in a cluster should \
+         be kept.</p>\n\
          <div id=\"app-duplicates\" class=\"app\" hidden></div>"
     );
     clusters(&mut out, report);
@@ -186,38 +197,79 @@ pub fn html(report: &Report, views: &Views) -> Result<String> {
     let _ = writeln!(
         out,
         "<section id=\"stacks\" class=\"tab\">\n<h2>Stacks</h2>\n<p class=\"intro\">Every pull \
-         request once, by lane in review order, nested under the pull request it is stacked on; \
-         review the base first. A pull request stacked on several appears under the one reviewed \
-         last.</p>\n\
+         request once, by lane in review order, under the pull request it is stacked on; review \
+         the base first.</p>\n\
          <div id=\"app-stacks\" class=\"app\" hidden></div>"
     );
     stacks(&mut out, report);
     let _ = writeln!(out, "</section>");
-    view(
-        &mut out,
-        "reach",
-        "Reach map",
-        &format!(
-            "The code's end points{} by directory. For the selected pull request, end points it \
-             adds are marked +, ones it edits ~, and ones it reaches through {} >, with the path \
-             to each. The more it reaches, the more a review has to check.",
-            kinds(report, "and"),
-            match report.graph.language {
-                Language::Rust => "code",
-                Language::Lean => "imports",
-            }
-        ),
-    );
     issues(&mut out, report);
     dependencies(&mut out, report);
     repeats(&mut out, report);
     let _ = writeln!(
         out,
-        "</main>\n<script type=\"application/json\" id=\"views-data\">{}</script>\n\
+        "</main>\n<div id=\"tip\" role=\"tooltip\" hidden></div>\n\
+         <script type=\"application/json\" id=\"views-data\">{}</script>\n\
+         <script type=\"application/json\" id=\"rows-data\">{}</script>\n\
          <script>\n{SCRIPT}</script>\n</body>\n</html>",
-        views.script_json()?
+        views.script_json()?,
+        crate::views::script_json(&rows(report))?
     );
     Ok(out)
+}
+
+/// The page's first line: what the project is and who can open pull
+/// requests, as the target's config says, then how many pull requests
+/// are open and how many of them wait for review.
+fn lead(report: &Report) -> String {
+    let about = &report.about;
+    let mut sentences: Vec<String> = [&about.project, &about.contributors]
+        .into_iter()
+        .flatten()
+        .map(|sentence| esc(sentence.trim()))
+        .collect();
+    let open = report.changes.len();
+    let split = if has_waiting_lane(report) {
+        let waiting = report
+            .changes
+            .iter()
+            .filter(|c| c.lane == Lane::Waiting)
+            .count();
+        format!(
+            "{} waiting for review, {} waiting on their authors or other work",
+            thousands(open - waiting),
+            thousands(waiting)
+        )
+    } else {
+        match report.changes.iter().filter(|c| c.draft).count() {
+            0 => "all ready for review".to_string(),
+            drafts => format!(
+                "{} ready for review, {} draft{}",
+                thousands(open - drafts),
+                thousands(drafts),
+                plural(drafts)
+            ),
+        }
+    };
+    sentences.push(format!(
+        "<strong>{} open pull request{}</strong>: {split}.",
+        thousands(open),
+        plural(open)
+    ));
+    sentences.join(" ")
+}
+
+/// `3,032`: a count with its thousands separated.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// The target's end point kinds as its config names them, in parentheses,
@@ -237,7 +289,7 @@ fn view(out: &mut String, id: &str, name: &str, intro: &str) {
     let _ = writeln!(
         out,
         "<section id=\"{id}\" class=\"tab\">\n<h2>{name}</h2>\n<p class=\"intro\">{intro}</p>\n\
-         <noscript><p>This view needs JavaScript; the Review order tab has the same information.</p>\
+         <noscript><p>This view needs JavaScript.</p>\
          </noscript>\n<div id=\"app-{id}\" class=\"app\" hidden></div>\n</section>"
     );
 }
@@ -275,18 +327,54 @@ fn change_topics(report: &Report, numbers: &[u64]) -> String {
     )
 }
 
+/// The overview: the first pull requests of each review lane, each with
+/// why it is there, then the lanes' merge plans, whom to ask to split
+/// their work and what may close; the topics and the counts are folded.
 fn overview(out: &mut String, report: &Report) {
     let _ = writeln!(
         out,
-        "<section id=\"overview\" class=\"tab\">\n<h2>Overview</h2>"
+        "<section id=\"overview\" class=\"tab\">\n<h2 class=\"hide\">Overview</h2>\n\
+         <div class=\"home\">\n<div class=\"first\">\n<h3>Review first</h3>"
     );
+    for lane in Lane::REVIEW {
+        let numbers = report.lanes.get(&lane).map_or(&[][..], Vec::as_slice);
+        let name = lane.name();
+        let _ = writeln!(
+            out,
+            "<div class=\"lane-top\">\n<h4><a href=\"#lane-{name}\">{} lane</a> {} \
+             <small>{}</small></h4>",
+            capitalized(name),
+            tally(report, numbers),
+            purpose(lane)
+        );
+        todo_list(out, report, numbers, NEXT, |change| {
+            let mut why = why_line(report, change);
+            // The review time follows what it fixes and what it reaches.
+            let at = usize::from(change.fix.is_some())
+                + usize::from(reach_words(report, change).is_some());
+            why.insert(at.min(why.len()), review_time(&change.size));
+            why.join(" \u{b7} ")
+        });
+        let _ = writeln!(
+            out,
+            "<p class=\"more\"><a href=\"#lane-{name}\">The whole lane</a></p>\n</div>"
+        );
+    }
+    let _ = writeln!(out, "</div>\n<div class=\"side\">");
+    suites(out, report);
     todo(out, report);
-    glossary(out, report);
+    let _ = writeln!(out, "</div>\n</div>");
+    if !report.warnings.is_empty() {
+        let _ = writeln!(out, "<ul class=\"warnings\">");
+        for warning in &report.warnings {
+            let _ = writeln!(out, "<li>Warning: {}</li>", esc(warning));
+        }
+        let _ = writeln!(out, "</ul>");
+    }
     let _ = writeln!(
         out,
-        "<h3>Topics</h3>\n<p class=\"intro\">Choose a topic to limit every tab, including these \
-         lists, to its work. A pull request selected in one tab stays selected in the \
-         others.</p>\n<div class=\"columns\">\n<div>"
+        "<details class=\"fold\">\n<summary><h3>Topics</h3></summary>\n<p class=\"intro\">Choose a \
+         topic to limit every tab to its work.</p>"
     );
     // Topics with the most pull requests come first, each followed by its
     // subtopics, also in that order.
@@ -312,7 +400,7 @@ fn overview(out: &mut String, report: &Report) {
     let most = topics.iter().map(|t| t.changes).max().unwrap_or(0).max(1);
     let _ = writeln!(
         out,
-        "<table class=\"topics\">\n<thead><tr><th scope=\"col\">Topic</th>\
+        "<div class=\"scroll\"><table class=\"topics\">\n<thead><tr><th scope=\"col\">Topic</th>\
          <th scope=\"col\">Pull requests</th><th scope=\"col\">Issues</th></tr></thead>\n<tbody>"
     );
     for topic in &topics {
@@ -328,7 +416,7 @@ fn overview(out: &mut String, report: &Report) {
         let bar = if topic.changes > 0 {
             format!(
                 "<span class=\"bar-fill\" style=\"width: {}px\"></span>",
-                (240 * topic.changes / most).max(1)
+                (160 * topic.changes / most).max(1)
             )
         } else {
             String::new()
@@ -343,119 +431,33 @@ fn overview(out: &mut String, report: &Report) {
     let _ = writeln!(
         out,
         "<tr class=\"none\"><th scope=\"row\">no topic</th><td>{}</td><td>{}</td></tr>\n\
-         </tbody>\n</table>\n<p class=\"note\">A pull request can have several topics, and also \
-         inherits the topics of the issues it fixes; an issue counts under its own topics and \
-         those of its fixes. A subtopic is listed under its parent topic, and its work counts \
-         toward the parent too.</p>\n\
-         </div>\n<div>\n<h4>At a glance</h4>",
+         </tbody>\n</table></div>\n<p class=\"note\">A pull request can have several topics, and \
+         also inherits those of the issues it fixes. A subtopic's work counts toward its parent \
+         too.</p>\n</details>\n<details class=\"fold\">\n<summary><h3>Counts</h3></summary>",
         report.no_topic.changes, report.no_topic.issues
     );
     summary(out, report);
-    let _ = writeln!(out, "</div>\n</div>\n</section>");
+    let _ = writeln!(out, "</details>\n</section>");
 }
 
-/// How many pull requests each list under "What to do" shows: the first
+/// How many pull requests each list on the overview shows: the first
 /// ones, of the chosen topic if there is one.
 const NEXT: usize = 3;
-const ASK: usize = 5;
+const ASK: usize = 3;
 
 /// The checks that suggest asking an author to split a pull request, and
 /// those that suggest it may be closed.
 const SPLIT: &[&str] = &["too-large", "edits-others"];
 const CLOSE: &[&str] = &["duplicates", "fixes-closed"];
 
-/// The "What to do" section at the top of the page: the next reviews in
-/// each lane, the pull requests to ask their authors to split, and those
-/// that may be closed. The glossary after it explains the terms used.
+/// The overview's lists of whom to ask to split their work, and what may
+/// close, each with its first few in review order.
 fn todo(out: &mut String, report: &Report) {
-    let _ = writeln!(
-        out,
-        "<div class=\"todo\">\n<h3>What to do</h3>\n<p class=\"intro\">{} open. Each{} is in \
-         one of three <a href=\"#term-lane\">lanes</a> by the risk of merging \
-         it, and each lane is a queue to review from the top. The <b>fast</b> lane holds low-risk \
-         changes to review in batches, several at a sitting; the <b>careful</b> lane holds \
-         high-risk changes, which touch <a href=\"#term-tier\">careful files</a> or edit many \
-         <a href=\"#term-reach\">end points</a>{}; the \
-         <b>standard</b> lane holds the rest. Within a lane, pull requests are ordered by a \
-         <a href=\"#term-lane\">score</a>: their <a href=\"#term-votes\">votes</a> \
-         (thumbs-up on the pull request and on the issues it fixes), the open pull requests they \
-         <a href=\"#term-conflicts\">conflict</a> with, and the \
-         <a href=\"#term-copies-replaced\">duplicated code</a> they remove, divided by their review \
-         time.{} Review time is estimated from \
-         <a href=\"#term-effective-lines\">effective lines</a>: lines changed, weighted by file \
-         type, at {:.0} an hour.{} Each term is explained under \
-         <a href=\"#glossary\">How to read this report</a>, below these lists.</p>\n\
-         <div class=\"todo-lists\">\n<div>\n<h4>Review next</h4>",
-        match report.changes.len() {
-            1 => "1 pull request is".to_string(),
-            n => format!("{n} pull requests are"),
-        },
-        if has_waiting_lane(report) {
-            " one ready for review"
-        } else {
-            ""
-        },
-        kinds(report, "or"),
-        match report.rank_weights.fixes_first {
-            Some(least) => format!(
-                " {} come first in each lane, ordered by <a href=\"#term-fixes\">severity</a> \
-                 and <a href=\"#term-reach\">blast radius</a> as well.",
-                capitalized(&least.and_worse())
-            ),
-            None => String::new(),
-        },
-        report.lines_per_hour,
-        match (report.changes.iter())
-            .filter(|c| c.lane == Lane::Waiting)
-            .count()
-        {
-            0 => waiting_rule(report),
-            n => format!(
-                "{} {} {} waiting, and the lanes below hold the rest.",
-                waiting_rule(report),
-                counted(n, "open pull request"),
-                if n == 1 { "is" } else { "are" }
-            ),
-        }
-    );
-    for lane in Lane::REVIEW {
-        let numbers = report.lanes.get(&lane).map_or(&[][..], Vec::as_slice);
-        let name = lane.name();
-        let _ = writeln!(
-            out,
-            "<h5>{} lane <small>{}</small></h5>",
-            capitalized(name),
-            purpose(lane)
-        );
-        todo_list(out, report, numbers, NEXT, |change| {
-            let mut why = vec![format!("place {}", change.rank)];
-            if let Some(fix) = &change.fix {
-                why.push(format!("fixes {}", fix.severity.problem()));
-            }
-            why.push(format!(
-                "{}, about {}",
-                effective_lines(change.size.effective),
-                review_time(&change.size)
-            ));
-            why.push(match change.votes.total() {
-                0 => "no votes".to_string(),
-                n => counted(n as usize, "vote"),
-            });
-            why.join("; ")
-        });
-        let _ = writeln!(
-            out,
-            "<p class=\"more\"><a href=\"#lane-{name}\">The whole lane</a>: {}</p>",
-            tally(report, numbers)
-        );
-    }
     let split = breaking(report, SPLIT);
     let _ = writeln!(
         out,
-        "</div>\n<div>\n<h4>Ask the authors to split</h4>\n<p>Pull requests too large for one \
-         review (more than {:.0} effective lines), or that add an end point while also editing \
-         others, which are better reviewed separately: {}. The first few, in review order:</p>",
-        report.one_review,
+        "<div class=\"box\">\n<h3>Ask the authors to split {}</h3>\n<p class=\"hint\">Too large \
+         for one review, or adds an end point while editing others.</p>",
         tally(report, &split)
     );
     todo_list(out, report, &split, ASK, |change| {
@@ -473,24 +475,22 @@ fn todo(out: &mut String, report: &Report) {
                     effective_lines(*effective),
                     describe_hours(*hours)
                 )),
-                Check::EditsOthers { adds, edits } => why.push(esc(&describe_edits(adds, edits))),
+                Check::EditsOthers { adds, edits } => why.push(describe_edits(adds, edits)),
                 _ => {}
             }
         }
-        why.join("; ")
+        why.join(" \u{b7} ")
     });
     let _ = writeln!(
         out,
-        "<p class=\"more\">All of them, with the evidence: <a href=\"#check-too-large\">too \
-         large</a>, <a href=\"#check-edits-others\">adds an end point and edits others</a>.</p>"
+        "<p class=\"more\">All, with the evidence: <a href=\"#check-too-large\">too large</a>, \
+         <a href=\"#check-edits-others\">adds an end point and edits others</a></p>\n</div>"
     );
     let close = breaking(report, CLOSE);
     let _ = writeln!(
         out,
-        "</div>\n<div>\n<h4>May close</h4>\n<p>Pull requests that look like the same \
-         work as an earlier open one, or that fix an issue that is already closed: {}. Check \
-         these before reviewing: usually only one copy of the same work is kept, and a fix for a \
-         closed issue may no longer be needed. The first few, in review order:</p>",
+        "<div class=\"box\">\n<h3>May close {}</h3>\n<p class=\"hint\">The same work as an \
+         earlier open one, or a fix for a closed issue.</p>",
         tally(report, &close)
     );
     todo_list(out, report, &close, ASK, |change| {
@@ -502,29 +502,29 @@ fn todo(out: &mut String, report: &Report) {
         for check in &change.checks {
             match check {
                 Check::Duplicates { earlier } => {
-                    why.push(format!("same work as {}, opened earlier", links(earlier)));
+                    why.push(format!(
+                        "same work as {}, opened earlier",
+                        numbered(earlier)
+                    ));
                 }
                 Check::FixesClosed { issues } => {
                     for issue in issues {
                         why.push(format!(
-                            "fixes <a href=\"{}\">#{}</a>, {}",
-                            esc(&issue.url),
+                            "fixes #{}, {}",
                             issue.number,
-                            esc(&describe_closed(report, change.number, issue))
+                            describe_closed(report, change.number, issue)
                         ));
                     }
                 }
                 _ => {}
             }
         }
-        why.join("; ")
+        why.join(" \u{b7} ")
     });
     let _ = writeln!(
         out,
-        "<p class=\"more\">All of them, with the evidence: \
-         <a href=\"#check-duplicates\">duplicates</a>, <a href=\"#check-fixes-closed\">fixes a \
-         closed issue</a>. Every cluster of duplicate work is under \
-         <a href=\"#duplicates\">Duplicates</a>.</p>\n</div>\n</div>\n</div>"
+        "<p class=\"more\">All, with the evidence: <a href=\"#check-duplicates\">duplicates</a>, \
+         <a href=\"#check-fixes-closed\">fixes a closed issue</a></p>\n</div>"
     );
 }
 
@@ -548,9 +548,10 @@ fn breaking(report: &Report, names: &[&str]) -> Vec<u64> {
     changes.iter().map(|c| c.number).collect()
 }
 
-/// A list of the first `first` of `numbers`, each with `why`. It also
-/// contains, hidden, the first `first` of each topic, so that under a topic
-/// filter the script can show the first ones the filter leaves.
+/// A list of the first `first` of `numbers`, each on two lines: its title,
+/// linked to its row, and `why`, as plain text. It also contains, hidden,
+/// the first `first` of each topic, so that under a topic filter the
+/// script can show the first ones the filter leaves.
 fn todo_list(
     out: &mut String,
     report: &Report,
@@ -578,13 +579,15 @@ fn todo_list(
         } else {
             ""
         };
+        let why = esc(&why(change));
         let _ = writeln!(
             out,
-            "<li{}{hidden}>{} {}{draft}<small>{}</small></li>",
+            "<li{}{hidden}><a class=\"title\" href=\"#pr-{}\">#{} {}</a>{draft}\
+             <small title=\"{why}\">{why}</small></li>",
             change_topics(report, &[change.number]),
-            link(change.number),
+            change.number,
+            change.number,
             esc(&change.title),
-            why(change)
         );
     }
     let empty = if numbers.is_empty() { "" } else { " hidden" };
@@ -739,71 +742,285 @@ fn summary(out: &mut String, report: &Report) {
         ),
         endpoints.join(", ")
     );
-    if !report.warnings.is_empty() {
-        let _ = writeln!(out, "<ul class=\"warnings\">");
-        for warning in &report.warnings {
-            let _ = writeln!(out, "<li>Warning: {}</li>", esc(warning));
-        }
-        let _ = writeln!(out, "</ul>");
-    }
 }
 
-fn lane_table(out: &mut String, report: &Report, lane: Lane) {
-    let numbers = report.lanes.get(&lane).map_or(&[][..], Vec::as_slice);
-    let name = lane.name();
-    let _ = writeln!(
-        out,
-        "<section id=\"lane-{name}\" class=\"lane\">\n<h3>{} lane: \
-         <span class=\"shown\">{}</span></h3>\n<p>{}</p>",
-        capitalized(name),
-        numbers.len(),
-        purpose(lane)
-    );
-    if numbers.is_empty() {
-        let _ = writeln!(out, "</section>");
-        return;
-    }
-    let _ = writeln!(
-        out,
-        "<div class=\"scroll\"><table>\n<thead><tr>{}</tr></thead>\n<tbody>",
-        COLUMNS
+/// The rows of the review order, for the page's script to draw: for each
+/// change, the line of why it is where it is, its review time, its blast
+/// radius, and its details, which the script shows when the row is opened.
+#[derive(Serialize)]
+struct Rows<'a> {
+    /// How many end points the blast radius is out of, and what they are.
+    of: usize,
+    noun: String,
+    /// What each lane is for.
+    purpose: BTreeMap<&'static str, &'static str>,
+    rows: BTreeMap<u64, Row>,
+    /// The files and items that `overlaps` names, each once.
+    names: Vec<&'a str>,
+    /// Each pair of pull requests that change the same items, which a
+    /// row's details list when opened: the two numbers and, for each file,
+    /// its name, its first few items and how many more there are, by their
+    /// place in `names`. A large project has many of these, and each is
+    /// kept once rather than in the details of both of its pull requests.
+    overlaps: Vec<(u64, u64, Vec<SharedFile>)>,
+}
+
+/// A file two pull requests both change: its name, its first few items
+/// and how many more there are, by their place in [`Rows::names`].
+type SharedFile = (usize, Vec<usize>, usize);
+
+#[derive(Serialize)]
+struct Row {
+    /// Why it is where it is, in a few short parts: see [`why_line`].
+    why: Vec<String>,
+    /// Its estimated review time, as the details give it: `3 min`.
+    time: String,
+    /// Its blast radius: the end points it edits plus those it reaches.
+    radius: usize,
+    /// Its reach in words: see [`reach_words`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reach: Option<String>,
+    /// The row's details as HTML, with every text from the source escaped.
+    detail: String,
+}
+
+fn rows(report: &Report) -> Rows<'_> {
+    let mut names = Vec::new();
+    let mut known: HashMap<&str, usize> = HashMap::new();
+    let mut name = |text| {
+        *known.entry(text).or_insert_with(|| {
+            names.push(text);
+            names.len() - 1
+        })
+    };
+    let overlaps = (report.overlaps.iter())
+        .map(|overlap| {
+            let mut by_file: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+            for item in &overlap.items {
+                by_file.entry(&item.path).or_default().push(&item.item);
+            }
+            let files = (by_file.into_iter())
+                .map(|(path, items)| {
+                    let shown = items.iter().take(SHOWN_ITEMS).map(|i| name(i)).collect();
+                    (name(path), shown, items.len().saturating_sub(SHOWN_ITEMS))
+                })
+                .collect();
+            (overlap.pair.0, overlap.pair.1, files)
+        })
+        .collect();
+    Rows {
+        names,
+        overlaps,
+        of: report.endpoints.values().sum(),
+        noun: endpoint_noun(report).to_string(),
+        purpose: report
+            .lanes_shown()
+            .into_iter()
+            .map(|lane| (lane.name(), purpose(lane)))
+            .collect(),
+        rows: report
+            .changes
             .iter()
-            .map(|(name, gloss)| format!("<th scope=\"col\">{name}<small>{gloss}</small></th>"))
-            .collect::<String>()
-    );
-    for number in numbers {
-        if let Some(change) = report.change(*number) {
-            row(out, report, change);
-        }
+            .map(|change| {
+                let row = Row {
+                    why: why_line(report, change),
+                    time: review_time(&change.size),
+                    radius: change.radius(),
+                    reach: reach_words(report, change),
+                    detail: detail(report, change),
+                };
+                (change.number, row)
+            })
+            .collect(),
     }
-    let _ = writeln!(out, "</tbody>\n</table></div>\n</section>");
 }
 
-/// The review order's columns, each with a note on what it shows.
-const COLUMNS: &[(&str, &str)] = &[
-    ("Place", "in the lane, and why"),
-    ("Pull request", "title, author, checks it breaks"),
-    ("Types", "kinds of change"),
-    ("Reach", "end points +added ~edited, and blast radius"),
-    ("Size", "effective lines"),
-    ("Risk", "tier H, M or L, and why"),
-    ("Votes", "own and its issues'"),
-    ("Work graph", "stacks, duplicates, overlaps, conflicts"),
-];
+/// What the end points are called: the target's one kind (`areas`), or
+/// `end points` when it has several.
+fn endpoint_noun(report: &Report) -> &str {
+    match report.endpoints.keys().collect::<Vec<_>>().as_slice() {
+        [one] => one.as_str(),
+        _ => "end points",
+    }
+}
 
-fn row(out: &mut String, report: &Report, change: &ChangeReport) {
+/// `models`, `model`: a kind of end point as its config names it, made
+/// singular when there is one.
+fn of_kind(n: usize, kind: &str) -> String {
+    if n != 1 {
+        return format!("{n} {kind}");
+    }
+    let one = if let Some(stem) = kind.strip_suffix("ies") {
+        format!("{stem}y")
+    } else if ["sses", "ches", "shes", "xes"]
+        .iter()
+        .any(|end| kind.ends_with(end))
+    {
+        kind[..kind.len() - 2].to_string()
+    } else {
+        kind.strip_suffix('s').unwrap_or(kind).to_string()
+    };
+    format!("1 {one}")
+}
+
+/// A change's reach in words, adding up as its blast radius does: `edits
+/// 1 area; 30 more import it`, `could affect 233 of 236 end points` when
+/// it edits only code they share, `adds 1 model`. `None` when it adds,
+/// edits and reaches no end point.
+fn reach_words(report: &Report, change: &ChangeReport) -> Option<String> {
+    let mut added = Vec::new();
+    let mut edited = Vec::new();
+    let mut reached = 0;
+    for (kind, touched) in &change.reach {
+        if !touched.added.is_empty() {
+            added.push(of_kind(touched.added.len(), kind));
+        }
+        let edits = touched.edited.len() - touched.gone;
+        if edits > 0 {
+            edited.push(of_kind(edits, kind));
+        }
+        reached += touched.reached.len();
+    }
+    let listed = |words: &[String]| match words {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let mut parts = Vec::new();
+    if !added.is_empty() {
+        parts.push(format!("adds {}", listed(&added)));
+    }
+    if !edited.is_empty() {
+        parts.push(format!("edits {}", listed(&edited)));
+    }
+    let verb = match (report.graph.language, reached) {
+        (Language::Rust, 1) => "uses its code",
+        (Language::Rust, _) => "use its code",
+        (Language::Lean, 1) => "imports it",
+        (Language::Lean, _) => "import it",
+    };
+    match (reached, edited.is_empty()) {
+        (0, _) => {}
+        (n, false) => {
+            let last = parts.pop().unwrap_or_default();
+            parts.push(format!("{last}; {n} more {verb}"));
+        }
+        (n, true) => parts.push(format!(
+            "could affect {n} of {} {}",
+            report.endpoints.values().sum::<usize>(),
+            endpoint_noun(report)
+        )),
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// Why a change is where it is, in a few short parts for one line: what
+/// it fixes, its reach, what raises its score, and what its description
+/// claims. Plain text, not yet escaped.
+fn why_line(report: &Report, change: &ChangeReport) -> Vec<String> {
+    let mut parts = Vec::new();
+    if let Some(fix) = &change.fix {
+        parts.push(match fix.from {
+            crate::severity::Found::Default => "A fix".to_string(),
+            _ => format!("Fixes {}", fix.severity.problem()),
+        });
+    }
+    if let Some(reach) = reach_words(report, change) {
+        parts.push(reach);
+    }
+    if let Some(claims) = change.claims.as_ref().and_then(short_claims) {
+        parts.push(claims);
+    }
+    let weights = &report.rank_weights;
+    let votes = change.votes.total() as usize;
+    if votes > 0 && weights.votes > 0.0 {
+        parts.push(counted(votes, "vote"));
+    }
+    if !change.conflicts.is_empty() && weights.conflicts > 0.0 {
+        parts.push(format!("conflicts with {}", change.conflicts.len()));
+    }
+    if change.replaced > 0 && weights.replaced > 0.0 {
+        parts.push(format!(
+            "removes {}",
+            counted_as(change.replaced, "copy", "copies")
+        ));
+    }
+    parts
+}
+
+/// What a description claims, briefly: `says "1.9x faster" on M2 Max; no
+/// benchmark`, `mentions RTX 4090; benchmark`, `says tests were run`.
+fn short_claims(claims: &crate::claims::Claims) -> Option<String> {
+    let mut said = match claims.speed.first() {
+        Some(figure) => {
+            let slower = if claims.slower { " (slower)" } else { "" };
+            format!("says \"{figure}\"{slower}")
+        }
+        None if claims.unchanged => "says speed is unchanged".to_string(),
+        None => String::new(),
+    };
+    if !claims.hardware.is_empty() {
+        let shown: Vec<&str> = claims.hardware.iter().take(2).map(String::as_str).collect();
+        let more = match claims.hardware.len().saturating_sub(2) {
+            0 => String::new(),
+            n => format!(" +{n}"),
+        };
+        said = match said.is_empty() {
+            true => format!("mentions {}{more}", shown.join(", ")),
+            false => format!("{said} on {}{more}", shown.join(", ")),
+        };
+    }
+    let mut notes = Vec::new();
+    if !said.is_empty() {
+        notes.push(if claims.benchmark {
+            "benchmark"
+        } else {
+            "no benchmark"
+        });
+    } else if claims.benchmark {
+        said = "mentions a benchmark".to_string();
+    }
+    if claims.tests {
+        if said.is_empty() {
+            said = "says tests were run".to_string();
+        } else {
+            notes.push("tests");
+        }
+    }
+    if said.is_empty() {
+        return None;
+    }
+    Some(match notes.is_empty() {
+        true => said,
+        false => format!("{said}; {}", notes.join(", ")),
+    })
+}
+
+/// A row's details: why it has its place, what it fixes and claims, who
+/// opened it, the checks it breaks, its types, reach, size, risk and
+/// votes, and the work it relates to.
+fn detail(report: &Report, change: &ChangeReport) -> String {
     let repo = &report.repository;
-    let _ = write!(
-        out,
-        "<tr id=\"pr-{0}\"{4}><td><a class=\"place\" href=\"#pr-{0}\" title=\"A link to this \
-         row\">{1}</a><small>{5}</small></td><td><a href=\"{2}\">#{0}</a> {3}",
-        change.number,
-        change.rank,
-        esc(&change.url),
-        esc(&change.title),
-        change_topics(report, &[change.number]),
-        why_place(report, change)
+    let mut out = String::new();
+    let mut fact = |name: &str, value: String| {
+        let _ = write!(out, "<dt>{name}</dt><dd>{value}</dd>");
+    };
+    let lane = report.lanes.get(&change.lane).map_or(0, Vec::len);
+    fact(
+        "Place",
+        format!(
+            "{} of {lane} in the {} lane<small>{}</small>",
+            change.rank,
+            change.lane.name(),
+            why_place(report, change)
+        ),
     );
+    if let Some(fix) = &change.fix {
+        fact("Fix", esc(&describe_fix(fix)));
+    }
+    if let Some(claims) = change.claims.as_ref().and_then(describe_claims) {
+        fact("Claims", esc(&claims));
+    }
     let mut meta = Vec::new();
     if let Some(author) = &change.author {
         meta.push(format!("by {}", esc(author)));
@@ -813,99 +1030,90 @@ fn row(out: &mut String, report: &Report, change: &ChangeReport) {
         change.updated_at.strftime("%Y-%m-%d")
     ));
     meta.push(format!("+{} -{}", change.additions, change.deletions));
-    let draft = if change.draft {
-        "<span class=\"tag\">draft</span> "
-    } else {
-        ""
-    };
-    // What it waits for, except "draft", which already has a tag.
-    let waits: String = change
-        .waiting
-        .iter()
-        .filter(|reason| !(change.draft && *reason == "draft"))
-        .map(|reason| format!("<span class=\"tag\">{}</span> ", esc(reason)))
-        .collect();
-    let _ = write!(out, "<small>{draft}{waits}{}</small>", meta.join(", "));
+    let mut opened = format!(
+        "<a href=\"{}\">#{}</a> {}",
+        esc(&change.url),
+        change.number,
+        meta.join(", ")
+    );
     if !change.topics.is_empty() {
         let _ = write!(
-            out,
+            opened,
             "<small class=\"topics\">{}</small>",
             esc(&describe_topics(&change.topics))
         );
     }
-    let said = describe_fix_and_claims(change);
-    if !said.is_empty() {
-        let _ = write!(out, "<small>{}</small>", esc(&said));
-    }
+    fact("Opened", opened);
     if !change.checks.is_empty() {
-        let _ = write!(out, "<ul class=\"checks\">");
+        let mut list = String::from("<ul class=\"checks\">");
         for check in &change.checks {
             let _ = write!(
-                out,
+                list,
                 "<li><a href=\"#check-{}\">{}</a>: {}</li>",
                 check.name(),
                 checks::title(check.name()),
                 check_evidence(report, change.number, check)
             );
         }
-        let _ = write!(out, "</ul>");
+        list.push_str("</ul>");
+        fact("Checks", list);
     }
-    let _ = write!(out, "</td>");
-
     // Types, machines, and what an addition also changes.
-    let _ = write!(out, "<td>");
     let types: Vec<String> = change.types.iter().map(|t| esc(&t.name)).collect();
-    let _ = write!(
-        out,
-        "{}",
-        if types.is_empty() {
-            "-".to_string()
-        } else {
-            types.join(", ")
-        }
-    );
+    let mut kind = types.join(", ");
     if !change.machines.is_empty() {
-        let _ = write!(
-            out,
-            " <small>[{}]</small>",
-            esc(&change.machines.join(", "))
-        );
+        let _ = write!(kind, " [{}]", esc(&change.machines.join(", ")));
     }
     for t in change.types.iter().filter(|t| !t.also_changes.is_empty()) {
         let files: usize = t.also_changes.iter().map(|g| g.paths.len()).sum();
         let _ = write!(
-            out,
+            kind,
             "<small class=\"note\">{} also changes {files} file{}: {}</small>",
             esc(&t.name),
             plural(files),
             esc(&describe_also(change, &t.name))
         );
     }
-    let _ = write!(out, "</td><td>{}", esc(&describe_reach(change)));
+    if !kind.is_empty() {
+        fact("Types", kind.trim_start().to_string());
+    }
+    // What it edits and what that reaches, then their sum, unless the
+    // words already give it.
+    let mut reach = match reach_words(report, change) {
+        Some(words) if change.radius() > 0 && !words.starts_with("could affect") => format!(
+            "{}: {} of {} {}",
+            capitalized(&esc(&words)),
+            change.radius(),
+            report.endpoints.values().sum::<usize>(),
+            esc(endpoint_noun(report))
+        ),
+        Some(words) => capitalized(&esc(&words)),
+        None => "None".to_string(),
+    };
     if let Some(radius) = describe_radius(change, &report.endpoints) {
         let _ = write!(
-            out,
+            reach,
             "<small class=\"note\"><a href=\"#tab=reach&amp;pr={}\">blast radius</a>: {}</small>",
             change.number,
             esc(&radius)
         );
     }
-    let _ = write!(out, "</td>");
-
-    // Size.
+    fact("Reach", reach);
     let at_least = if change.partial { "at least " } else { "" };
-    let _ = write!(
-        out,
-        "<td>{at_least}{:.0} lines, {}<small>",
-        change.size.effective,
-        review_time(&change.size)
+    let own = if change.own_commits {
+        "in its own commits; "
+    } else {
+        ""
+    };
+    fact(
+        "Size",
+        format!(
+            "{at_least}{:.0} lines, {}<small>{own}{}</small>",
+            change.size.effective,
+            review_time(&change.size),
+            esc(&describe_classes(&change.size))
+        ),
     );
-    if change.own_commits {
-        let _ = write!(out, "in its own commits; ");
-    }
-    let _ = write!(out, "{}</small></td>", esc(&describe_classes(&change.size)));
-
-    // Risk.
     let risk = &change.risk;
     let tier = risk.tier.name();
     let letter = tier[..1].to_uppercase();
@@ -914,32 +1122,33 @@ fn row(out: &mut String, report: &Report, change: &ChangeReport) {
     } else {
         ""
     };
-    let _ = write!(
-        out,
-        "<td><span class=\"tier {tier}\"><b>{letter}</b> {tier}</span>{lowered}"
-    );
+    let mut risky = format!("<span class=\"tier {tier}\"><b>{letter}</b> {tier}</span>{lowered}");
     let reasons = describe_reasons(risk);
     if !reasons.is_empty() {
-        let _ = write!(out, ": {}", esc(&reasons.join("; ")));
+        let _ = write!(risky, ": {}", esc(&reasons.join("; ")));
     }
-    let _ = write!(out, "<small>{}</small></td>", esc(&describe_shared(risk)));
-
-    // Votes.
+    let _ = write!(risky, "<small>{}</small>", esc(&describe_shared(risk)));
+    fact("Risk", risky);
     let votes = &change.votes;
-    let _ = write!(out, "<td>{}<small>own {}", votes.total(), votes.own);
+    let mut voted = format!("{}<small>own {}", votes.total(), votes.own);
     for (inherited, text) in votes.through.iter().zip(describe_fixes(votes, repo)) {
         let issue = &inherited.issue;
         let _ = write!(
-            out,
+            voted,
             "; <a href=\"https://github.com/{}/issues/{}\">{}</a>",
             esc(&issue.repo),
             issue.number,
             esc(&text)
         );
     }
-    let _ = write!(out, "</small></td><td>");
-    work(out, report, change);
-    let _ = writeln!(out, "</td></tr>");
+    voted.push_str("</small>");
+    fact("Votes", voted);
+    let mut related = String::new();
+    work(&mut related, report, change);
+    if related != "-" {
+        fact("Related", related);
+    }
+    format!("<dl class=\"facts\">{out}</dl>")
 }
 
 /// The factors of a change's score, each with its exponent unless that is
@@ -1164,16 +1373,15 @@ fn work(out: &mut String, report: &Report, change: &ChangeReport) {
             esc(&describe_duplicate(&duplicate.evidence, &report.repository))
         ));
     }
-    let overlaps: Vec<(u64, &Overlap)> = report.overlaps_of(change.number).collect();
-    if !overlaps.is_empty() {
-        let mut list = String::new();
-        for (other, overlap) in &overlaps {
-            let _ = write!(list, "<li>{}: {}</li>", link(*other), shared_items(overlap));
-        }
+    // The script lists the overlaps from the rows' data when opened.
+    let overlaps = report.overlaps_of(change.number).count();
+    if overlaps > 0 {
         parts.push(format!(
-            "<details><summary>overlaps {} pull request{}</summary><ul>{list}</ul></details>",
-            overlaps.len(),
-            plural(overlaps.len())
+            "<details class=\"overlaps\" data-pr=\"{}\"><summary>overlaps {} pull request{}\
+             </summary><ul></ul></details>",
+            change.number,
+            overlaps,
+            plural(overlaps)
         ));
     }
     if change.conflicts_with_rev {
@@ -1277,25 +1485,8 @@ fn work(out: &mut String, report: &Report, change: &ChangeReport) {
     }
 }
 
-/// The items two changes both change, by file: `a.rs (f, g and 2 more)`.
-fn shared_items(overlap: &Overlap) -> String {
-    let mut by_file: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for item in &overlap.items {
-        by_file.entry(&item.path).or_default().push(&item.item);
-    }
-    let files: Vec<String> = by_file
-        .iter()
-        .map(|(path, items)| {
-            let shown: Vec<String> = items.iter().take(3).map(|i| esc(i)).collect();
-            let more = match items.len().saturating_sub(3) {
-                0 => String::new(),
-                n => format!(" and {n} more"),
-            };
-            format!("<code>{}</code> ({}{more})", esc(path), shown.join(", "))
-        })
-        .collect();
-    files.join(", ")
-}
+/// How many of the items two pull requests share in a file a row lists.
+const SHOWN_ITEMS: usize = 3;
 
 fn clusters(out: &mut String, report: &Report) {
     let _ = writeln!(
@@ -1364,9 +1555,10 @@ fn stacks(out: &mut String, report: &Report) {
     }
 }
 
-/// The Merge together tab: a plan for each lane and each topic, and a box
-/// for the script to draw the chosen plan in.
+/// The Merge together tab: a card for each lane's plan and each topic's.
+/// The script shows the lanes' cards, or the chosen topic's.
 fn together(out: &mut String, report: &Report) {
+    let built = built_intro(report);
     let waiting = if report.lanes_shown().contains(&Lane::Waiting) {
         " Pull requests in the waiting lane are not considered."
     } else {
@@ -1375,19 +1567,16 @@ fn together(out: &mut String, report: &Report) {
     let _ = writeln!(
         out,
         "<section id=\"together\" class=\"tab\">\n<h2>Merge together</h2>\n<p class=\"intro\">For \
-         the top {} pull requests of each lane and each topic, the most valuable set that can be \
-         merged together: no two conflict or look like the same work, and each comes after \
-         anything it is stacked on.{waiting} Merge from the top of the list. The others are \
-         listed as left out, each with the reason, followed by the open pull requests that will \
-         need a rebase afterward. Choose a topic above to see its plan.{built}</p>\n<div id=\"app-together\" class=\"app\" hidden></div>\n<div id=\"plans\">",
+         each lane, the most valuable set of its first {} pull requests that merge cleanly \
+         together, in the order to merge them: review it as a whole, or pick any one alone.\
+         {waiting}{built}</p>\n<div id=\"plans\">",
         plans::FIRST,
-        built = built_intro(report)
     );
     if report.together.is_empty() {
         let _ = writeln!(
             out,
             "<p class=\"note\">No merge plans: either no review lane has pull requests, or \
-             <code>report</code> could not merge them with git (see the warnings under \
+             <code>report</code> could not merge them with git (see the warnings on the \
              Overview).</p>"
         );
     }
@@ -1397,70 +1586,41 @@ fn together(out: &mut String, report: &Report) {
     let _ = writeln!(out, "</div>\n</section>");
 }
 
-fn plan_html(out: &mut String, report: &Report, plan: &Plan) {
-    let name = match plan.scope.strip_prefix("topic ") {
-        Some(topic) => format!("Topic {}", esc(topic)),
-        None => capitalized(&esc(&plan.scope)),
-    };
-    let (score, hours) = plan
-        .merge
-        .iter()
-        .filter_map(|&n| report.change(n))
-        .fold((0.0, 0.0), |(s, h), c| (s + c.score, h + c.size.hours));
+/// The overview's summary of the lanes' merge plans: for each, how many of
+/// its first pull requests merge together, and how the set built.
+fn suites(out: &mut String, report: &Report) {
+    let lanes: Vec<&Plan> = (report.together.iter())
+        .filter(|plan| !plan.scope.starts_with("topic "))
+        .collect();
+    if lanes.is_empty() {
+        return;
+    }
     let _ = writeln!(
         out,
-        "<div class=\"plan entry\" data-plan=\"{}\">\n<h3>{name}: merge {} of the top {}</h3>\n\
-         <p>Combined score {score:.2}, {} of review{}.</p>",
-        esc(&plan.scope),
-        plan.merge.len(),
-        plan.considered.len(),
-        describe_hours(hours),
-        match plan.merged {
-            true => "; checked by merging with git one at a time in this order",
-            false => "; not merged with git",
-        }
+        "<div class=\"box\">\n<h3><a href=\"#together\">Merge together</a></h3>\n\
+         <p class=\"hint\">Each lane's most valuable set of its first {} that merge cleanly \
+         together.</p>\n<ul class=\"suites\">",
+        plans::FIRST
     );
-    let file = |f: &str| format!("<code>{}</code>", esc(f));
-    if !plan.merge.is_empty() {
-        let _ = writeln!(out, "<ol class=\"merge\">");
-        for &n in &plan.merge {
-            let score = report
-                .change(n)
-                .map(|c| format!("; score {:.2}", c.score))
-                .unwrap_or_default();
-            let _ = writeln!(out, "<li>{}</li>", member_with(report, n, &score));
-        }
-        let _ = writeln!(out, "</ol>");
+    for plan in lanes {
+        let lane = plan.scope.strip_suffix(" lane").unwrap_or(&plan.scope);
+        let status = match report.built.iter().find(|p| p.scope == plan.scope) {
+            Some(picked) => {
+                let (class, status) = built_status(&picked.built);
+                format!(" <span class=\"pill{class}\">{status}</span>")
+            }
+            None => String::new(),
+        };
+        let _ = writeln!(
+            out,
+            "<li><a href=\"#plan-{}\">{}</a>: {} of {} together{status}</li>",
+            esc(lane),
+            plan_name(&plan.scope),
+            plan.merge.len(),
+            plan.considered.len()
+        );
     }
-    if !plan.left_out.is_empty() {
-        let _ = writeln!(out, "<h4>Left out</h4>\n<ul>");
-        for left in &plan.left_out {
-            let why = format!("; {}", left.why.describe(&link, &file));
-            let _ = writeln!(out, "<li>{}</li>", member_with(report, left.number, &why));
-        }
-        let _ = writeln!(out, "</ul>");
-    }
-    if !plan.rebase.is_empty() {
-        let _ = writeln!(out, "<h4>Needing a rebase afterward</h4>\n<ul>");
-        for rebase in &plan.rebase {
-            let with: Vec<String> = rebase
-                .with
-                .iter()
-                .map(|w| format!("{} in {}", link(w.number), plans::some(&w.files, &file)))
-                .collect();
-            let with = format!("; conflicts with {}", with.join("; "));
-            let _ = writeln!(
-                out,
-                "<li>{}</li>",
-                member_with(report, rebase.number, &with)
-            );
-        }
-        let _ = writeln!(out, "</ul>");
-    }
-    if let Some(picked) = report.built.iter().find(|p| p.scope == plan.scope) {
-        built_html(out, report, picked);
-    }
-    let _ = writeln!(out, "</div>");
+    let _ = writeln!(out, "</ul>\n</div>");
 }
 
 /// A sentence naming the plans shown whose sets were built, or nothing if
@@ -1476,100 +1636,253 @@ fn built_intro(report: &Report) -> String {
         [rest @ .., last] => (format!("sets of {} and {last}", rest.join(", ")), "are"),
     };
     format!(
-        " The {sets} {are} also built and tested with the target's steps. A \
-         pull request whose merge breaks a step that passed before it was merged is left out, \
-         and its output is shown."
+        " The {sets} {are} also built and tested with the target's steps; a pull request whose \
+         merge breaks one is left out."
     )
 }
 
-/// How a plan's set did when built and tested: each pull request left out
-/// after building, with the reason and the output, and how the branch, or
-/// the revision itself, did.
+/// What a plan is called: `Fast lane`, `Topic quantization`.
+fn plan_name(scope: &str) -> String {
+    match scope.strip_prefix("topic ") {
+        Some(topic) => format!("Topic {}", esc(topic)),
+        None => capitalized(&esc(scope)),
+    }
+}
+
+/// A plan as a card: its name, how many of its pull requests merge
+/// together, how the set built, the set in merge order, what was left out
+/// and why, and what will need a rebase.
+fn plan_html(out: &mut String, report: &Report, plan: &Plan) {
+    let id = match plan.scope.strip_suffix(" lane") {
+        Some(lane) if !plan.scope.starts_with("topic ") => format!(" id=\"plan-{}\"", esc(lane)),
+        _ => String::new(),
+    };
+    let picked = report.built.iter().find(|p| p.scope == plan.scope);
+    let hours: f64 = (plan.merge.iter())
+        .filter_map(|&n| report.change(n))
+        .map(|c| c.size.hours)
+        .sum();
+    let together = match plan.merged {
+        true => "merge cleanly together",
+        false => "can go together, by what is known of each pair",
+    };
+    let (class, status) = match picked {
+        Some(picked) => built_status(&picked.built),
+        None => ("", String::new()),
+    };
+    let badge = match status.is_empty() {
+        true => String::new(),
+        false => format!(" <span class=\"pill{class}\">{status}</span>"),
+    };
+    let _ = writeln!(
+        out,
+        "<article class=\"plan\"{id} data-plan=\"{}\">\n<h3>{}</h3>\n<p class=\"verdict\">\
+         <b>{} of the first {}</b> {together}, {} of review in all.{badge}</p>",
+        esc(&plan.scope),
+        plan_name(&plan.scope),
+        plan.merge.len(),
+        plan.considered.len(),
+        describe_hours(hours),
+    );
+    let file = |f: &str| format!("<code>{}</code>", esc(f));
+    if !plan.merge.is_empty() {
+        let _ = writeln!(out, "<ol class=\"suite\">");
+        for &n in &plan.merge {
+            let _ = writeln!(out, "<li>{}</li>", suite_entry(report, n, ""));
+        }
+        let _ = writeln!(out, "</ol>");
+    }
+    if let Some(picked) = picked {
+        built_html(out, report, picked);
+    }
+    if !plan.left_out.is_empty() {
+        let _ = writeln!(
+            out,
+            "<h4>Left out <span class=\"count\">{}</span></h4>\n<ul class=\"out\">",
+            plan.left_out.len()
+        );
+        for left in &plan.left_out {
+            let why = left.why.describe(&link, &file);
+            let _ = writeln!(out, "<li>{}</li>", suite_entry(report, left.number, &why));
+        }
+        let _ = writeln!(out, "</ul>");
+    }
+    if !plan.rebase.is_empty() {
+        let _ = writeln!(
+            out,
+            "<details class=\"fold\"><summary>Needing a rebase afterward <span class=\"count\">{}\
+             </span></summary>\n<ul class=\"out\">",
+            plan.rebase.len()
+        );
+        for rebase in &plan.rebase {
+            let with: Vec<String> = rebase
+                .with
+                .iter()
+                .map(|w| format!("{} in {}", link(w.number), plans::some(&w.files, &file)))
+                .collect();
+            let with = format!("conflicts with {}", with.join("; "));
+            let _ = writeln!(
+                out,
+                "<li>{}</li>",
+                suite_entry(report, rebase.number, &with)
+            );
+        }
+        let _ = writeln!(out, "</ul>\n</details>");
+    }
+    if !plan.merge.is_empty() {
+        // One command per pull request, so any one can be merged alone.
+        let lines: Vec<String> = (plan.merge.iter())
+            .map(|n| {
+                format!(
+                    "git pull --no-ff --no-edit https://github.com/{} pull/{n}/head",
+                    esc(&report.repository)
+                )
+            })
+            .collect();
+        let _ = writeln!(
+            out,
+            "<details class=\"fold\"><summary>Git commands</summary>\n<p class=\"note\">On a \
+             checkout of <code>{}</code>, in merge order; each line merges one pull request.</p>\n\
+             <pre class=\"printed\">{}</pre>\n</details>",
+            esc(&report.rev),
+            lines.join("\n")
+        );
+    }
+    let _ = writeln!(
+        out,
+        "<details class=\"fold diagram\"><summary>Diagram</summary>\n<div class=\"app\"></div>\n\
+         </details>\n</article>"
+    );
+}
+
+/// A pull request in a plan: its tier, link and full title, its lane and
+/// place, and `why`, which is HTML.
+fn suite_entry(report: &Report, number: u64, why: &str) -> String {
+    let Some(change) = report.change(number) else {
+        return format!("#{number} (not reported){why}");
+    };
+    let tier = change.risk.tier.name();
+    let mut notes = vec![
+        format!("{} lane, place {}", change.lane.name(), change.rank),
+        review_time(&change.size),
+    ];
+    if !why.is_empty() {
+        notes.push(why.to_string());
+    }
+    format!(
+        "<span class=\"tier {tier}\" title=\"{tier} risk\"><b>{}</b></span> {} {} <small>{}</small>",
+        tier[..1].to_uppercase(),
+        link(number),
+        esc(&change.title),
+        notes.join(" &#xb7; ")
+    )
+}
+
+/// A short verdict on how a set built, and its badge's class: `builds,
+/// tests pass`, `fails clippy`.
+fn built_status(built: &crate::fork::BuildResult) -> (&'static str, String) {
+    match (built.run.failed(), built.stopped) {
+        (_, true) => (" warn", "build stopped early".to_string()),
+        (None, _) if built.run.steps.is_empty() => ("", "not built".to_string()),
+        (None, _) => (" ok", "builds, tests pass".to_string()),
+        (Some(step), _) => (" bad", format!("fails {}", esc(&step.name))),
+    }
+}
+
+/// How a plan's set did when built and tested: the branch it was built
+/// as, how it did, and each pull request left out after building, with
+/// the reason and, folded, the output.
 fn built_html(out: &mut String, report: &Report, picked: &BuiltPlan) {
     use super::together::{describe_seconds, revision_fails, step_summary};
     let built = &picked.built;
-    let printed =
-        |step: &crate::fork::StepRun| format!("<pre class=\"printed\">{}</pre>", esc(&step.output));
+    let printed = |step: &crate::fork::StepRun| {
+        format!(
+            "<details class=\"fold\"><summary>Output</summary><pre class=\"printed\">{}</pre>\
+             </details>",
+            esc(&step.output)
+        )
+    };
     let short = |commit: &str| commit.get(..12).unwrap_or(commit).to_string();
     let on = match picked.revision == report.commit {
         true => String::new(),
         false => format!(
-            ", built on {} instead of the plan's revision",
+            ", on {} instead of the plan's revision",
             esc(&short(&picked.revision))
         ),
     };
+    let how = match (&built.revision, built.run.failed()) {
+        (Some(revision), Some(failed)) => {
+            let step = revision.failed().unwrap_or(failed);
+            let rev = format!("{} ({})", report.rev, short(&picked.revision));
+            format!(
+                " {}; {}.</p>\n{}",
+                esc(&revision_fails(&failed.name, &step.name, &rev)),
+                step_summary(step),
+                printed(step)
+            )
+        }
+        (None, Some(failed)) => format!(
+            " The branch fails {}; {}.</p>\n{}",
+            esc(&failed.name),
+            step_summary(failed),
+            printed(failed)
+        ),
+        (_, None) if built.run.steps.is_empty() => "</p>".to_string(),
+        (_, None) => {
+            let steps: Vec<String> = (built.run.steps.iter())
+                .map(|step| format!("{} in {}", esc(&step.name), describe_seconds(step.seconds)))
+                .collect();
+            format!(" It passes {}.</p>", steps.join(", "))
+        }
+    };
     let _ = writeln!(
         out,
-        "<h4>Built</h4>\n<p>Branch <code>{}</code>{on}, with {} of them merged{}.</p>",
+        "<p class=\"built\">Built and tested in a sandbox as the branch <code>{}</code>{on}, one \
+         merge commit per pull request, with {} of them merged.{how}",
         esc(&picked.branch),
         built.merged.len(),
-        match built.merged.is_empty() {
-            true => String::new(),
-            false => format!(": {}", links(&built.merged)),
-        }
     );
+    if built.stopped {
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">{}</p>",
+            super::together::stopped(built)
+        );
+    }
     if !built.left_out.is_empty() {
-        let _ = writeln!(out, "<h4>Left out after building</h4>\n<ul>");
+        let _ = writeln!(
+            out,
+            "<h4>Left out after building <span class=\"count\">{}</span></h4>\n<ul class=\"out\">",
+            built.left_out.len()
+        );
         for broken in &built.left_out {
             let (why, step) = match &broken.why {
                 BuildBreak::Fails { step } => (
                     format!(
-                        "; fails {} on both runs when merged after the pull requests above it, \
-                         though those pass; {}",
+                        "fails {} on both runs when merged after the ones above it, though those \
+                         pass; {}",
                         esc(&step.name),
                         step_summary(step)
                     ),
                     Some(step),
                 ),
                 BuildBreak::Conflicts => (
-                    "; its merge conflicts with the pull requests before it".to_string(),
+                    "its merge conflicts with the pull requests before it".to_string(),
                     None,
                 ),
                 BuildBreak::StackedOn { on } => (
-                    format!("; stacked on {}, which was left out", link(*on)),
+                    format!("stacked on {}, which was left out", link(*on)),
                     None,
                 ),
             };
             let _ = writeln!(
                 out,
                 "<li>{}{}</li>",
-                member_with(report, broken.number, &why),
+                suite_entry(report, broken.number, &why),
                 step.map(printed).unwrap_or_default()
             );
         }
         let _ = writeln!(out, "</ul>");
-    }
-    match (&built.revision, built.run.failed()) {
-        (Some(revision), Some(failed)) => {
-            let step = revision.failed().unwrap_or(failed);
-            let rev = format!("{} ({})", report.rev, short(&picked.revision));
-            let _ = writeln!(
-                out,
-                "<p>{}; {}:</p>\n{}",
-                esc(&revision_fails(&failed.name, &step.name, &rev)),
-                step_summary(step),
-                printed(step)
-            );
-        }
-        (None, Some(failed)) => {
-            let _ = writeln!(
-                out,
-                "<p>The branch fails {}; {}:</p>\n{}",
-                esc(&failed.name),
-                step_summary(failed),
-                printed(failed)
-            );
-        }
-        (_, None) if built.run.steps.is_empty() => {}
-        (_, None) => {
-            let steps: Vec<String> = (built.run.steps.iter())
-                .map(|step| format!("{} in {}", esc(&step.name), describe_seconds(step.seconds)))
-                .collect();
-            let _ = writeln!(out, "<p>It passes {}.</p>", steps.join(", "));
-        }
-    }
-    if built.stopped {
-        let _ = writeln!(out, "<p>{}</p>", super::together::stopped(built));
     }
 }
 
@@ -2451,9 +2764,12 @@ pub(super) fn esc(text: &str) -> String {
     out
 }
 
-/// The glossary: what each of the page's terms means, with an id the page
-/// links to, filled in with the target's rules from its config.
-fn glossary(out: &mut String, report: &Report) {
+/// "How to read this page": a few lines on how the page works, then each
+/// term with a short definition, which the script also shows on hover,
+/// and the target's rules for it from its config. Each term has an id the
+/// page links to. The section is folded, and the script hides it behind
+/// the help button once a reader has seen it.
+fn help(out: &mut String, report: &Report) {
     let rules = &report.rules;
     let listed = |names: &[String]| {
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -2779,83 +3095,413 @@ fn glossary(out: &mut String, report: &Report) {
         .position(|(id, _, _)| *id == "types")
         .map_or(0, |i| i + 1);
     terms.splice(at..at, extra);
+    // The terms the review order's columns use, after the lanes.
+    let (uses, reach_by) = match report.graph.language {
+        Language::Rust => (
+            "use its code",
+            "An end point counts when its code uses an item the change edits, directly or \
+             through other code.",
+        ),
+        Language::Lean => (
+            "import it",
+            "An end point counts when one of its modules imports a module the change edits, \
+             directly or indirectly, whether or not it uses what changed: a new declaration \
+             that nothing uses yet still counts every end point downstream of its file.",
+        ),
+    };
+    let new = [
+        (
+            "place",
+            "Place",
+            "Each lane is reviewed from place 1 down. The reason for a place is in its row's \
+             details."
+                .to_string(),
+        ),
+        (
+            "score",
+            "Score",
+            "See Lanes and places for how the score is worked out.".to_string(),
+        ),
+        (
+            "blast-radius",
+            "Blast radius",
+            format!(
+                "The end points a pull request edits that the revision still has, plus those \
+                 that {uses}. {reach_by} The risk tier counts only what a pull request edits, so \
+                 a low-risk change to code that much of the project depends on can have a wide \
+                 blast radius."
+            ),
+        ),
+    ];
+    let at = terms
+        .iter()
+        .position(|(id, _, _)| *id == "lane")
+        .map_or(0, |i| i + 1);
+    terms.splice(at..at, new);
+    let waiting = if has_waiting_lane(report) {
+        ", or waiting while it isn't ready"
+    } else {
+        ""
+    };
+    let first = match weights.fixes_first {
+        Some(least) => format!(" {} come first.", capitalized(&least.and_worse())),
+        None => String::new(),
+    };
     let _ = writeln!(
         out,
-        "<details id=\"glossary\" class=\"legend\" open><summary>How to read this report\
-         </summary>\n<dl>"
+        "<details id=\"help\" class=\"help\">\n<summary>How to read this page</summary>\n\
+         <div class=\"help-body\">\n<ul class=\"steps\">\n\
+         <li><b>Lanes.</b> Each open pull request is in one <a class=\"term\" \
+         href=\"#term-lane\">lane</a> by its risk: fast, standard or careful{waiting}. Review a \
+         lane from the top.</li>\n\
+         <li><b>Places.</b> A <a class=\"term\" href=\"#term-score\">score</a> orders each lane: \
+         votes, conflicts it settles and copies it removes, over review time.{first}</li>\n\
+         <li><b>Rows.</b> Each says why it is there. Open one for the details; sort by a \
+         column's heading.</li>\n\
+         <li><b>Topics and the finder.</b> A topic narrows every tab. The finder goes to a pull \
+         request by its number or words of its title.</li>\n\
+         <li><b>Merge together.</b> For each lane, the most valuable set of its first pull \
+         requests that merge cleanly together.</li>\n\
+         </ul>\n<h3>Terms</h3>\n<dl id=\"glossary\" class=\"glossary\">"
     );
     for (id, term, meaning) in terms {
         let _ = writeln!(
             out,
-            "<dt id=\"term-{id}\">{term}</dt><dd>{}</dd>",
+            "<dt id=\"term-{id}\">{term}</dt><dd><p class=\"short\">{}</p>\
+             <details><summary>More</summary><p>{}</p></details></dd>",
+            esc(&short_definition(report, id)),
             esc(&meaning)
         );
     }
-    let _ = writeln!(out, "</dl>\n</details>");
+    let _ = writeln!(out, "</dl>\n</div>\n</details>");
+}
+
+/// A term's definition in a sentence or two, for the help and for the
+/// page to show on hover.
+fn short_definition(report: &Report, id: &str) -> String {
+    let uses = match report.graph.language {
+        Language::Rust => "use its code",
+        Language::Lean => "import it",
+    };
+    let waiting = if has_waiting_lane(report) {
+        "; and waiting, for work that isn't ready"
+    } else {
+        ""
+    };
+    match id {
+        "lane" => format!(
+            "A queue by the risk of merging: fast for low risk, reviewed several at a sitting; \
+             standard; careful for high risk{waiting}."
+        ),
+        "place" => "Its position in its lane: 1 is reviewed first.".to_string(),
+        "score" => "What orders a lane: votes, conflicts it settles and repeated code it \
+                    removes, divided by review time. Higher comes first."
+            .to_string(),
+        "reach" => format!(
+            "The end points{} a pull request adds or edits, and those that {uses}.",
+            kinds(report, "and")
+        ),
+        "blast-radius" => format!(
+            "How much of the project a mistake could affect: the end points a pull request \
+             edits, plus those that {uses}. It doesn't set the risk."
+        ),
+        "effective-lines" => format!(
+            "Lines changed, weighted by file type: source counts in full, tests and docs less. \
+             Review time assumes {:.0} an hour.",
+            report.lines_per_hour
+        ),
+        "tier" => "High, medium or low, from what a pull request edits: careful files or many \
+                   end points make it high; one end point and no shared code, low."
+            .to_string(),
+        "types" => "The kind of change, from its paths and title.".to_string(),
+        "fixes" => "Whether a pull request fixes something, and how serious it is: wrong \
+                    results, breakage, error handling or minor."
+            .to_string(),
+        "claims" => "What the description says about speed, hardware, benchmarks and tests. \
+                     The report doesn't check it."
+            .to_string(),
+        "checks" => "Principles a pull request breaks, each with its evidence.".to_string(),
+        "votes" => "Thumbs-up on the pull request and on the open issues it fixes.".to_string(),
+        "conflicts" => "Open pull requests it can't be merged together with: whichever goes \
+                        first, the other needs a rebase."
+            .to_string(),
+        "repeated-code" => "Code written in several files that one shared version could \
+                            replace."
+            .to_string(),
+        "copies-replaced" => "Copies of repeated code that a pull request removes.".to_string(),
+        "work-graph" => "How pull requests relate: stacked on one another, duplicates, or \
+                         changing the same code."
+            .to_string(),
+        _ => String::new(),
+    }
 }
 
 const STYLE: &str = ":root {
   color-scheme: light dark;
-  --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --head: #f6f8fa;
-  --link: #0969da; --low: #1a7f37; --medium: #9a6700; --high: #cf222e;
+  --bg: #f6f7f9; --card: #ffffff; --fg: #1c2128; --muted: #5b6470; --faint: #8b939e; --line: #e1e4e8;
+  --head: #f0f2f5; --hover: #f5f7fa; --link: #0a5fc2; --accent: #0a5fc2; --chosen: #e8f1fc;
+  --low: #1a7f37; --medium: #9a6700; --high: #cf222e;
+  --ok-bg: #e7f5ec; --bad-bg: #fdecec; --warn-bg: #fbf3dd;
   --set0: #0969da; --set1: #bf3989; --set2: #1a7f37;
-  --issue-bg: #fff4e5; --fix-bg: #eaf3ff;
+  --issue-bg: #fff6e8; --fix-bg: #edf4ff; --shadow: 0 1px 2px rgba(20, 30, 45, 0.06);
+  --wide: 1120px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --head: #151b23;
-    --link: #4493f8; --low: #3fb950; --medium: #d29922; --high: #f85149;
+    --bg: #0e1116; --card: #161b22; --fg: #e3e8ee; --muted: #9aa4b0; --faint: #6e7781; --line: #2b323b;
+    --head: #1b2129; --hover: #1a2028; --link: #5ba4f6; --accent: #5ba4f6; --chosen: #172638;
+    --low: #3fb950; --medium: #d29922; --high: #f85149;
+    --ok-bg: #12261a; --bad-bg: #2d1416; --warn-bg: #2b2210;
     --set0: #4493f8; --set1: #db61a2; --set2: #3fb950;
-    --issue-bg: #2a2012; --fix-bg: #0f2136;
+    --issue-bg: #2a2012; --fix-bg: #0f2136; --shadow: none;
   }
 }
 * { box-sizing: border-box; }
-body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg);
-  font: 14px/1.45 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Helvetica, Arial, sans-serif; }
-.masthead, main, .bar > * { max-width: 1600px; margin-left: auto; margin-right: auto; }
-.masthead p { margin: 0 0 8px; color: var(--muted); }
-h1 { font-size: 1.5em; margin: 0 0 4px; }
-h2 { font-size: 1.25em; margin: 20px 0 4px; }
-h3 { font-size: 1.05em; margin: 20px 0 4px; }
-h4 { font-size: 1em; margin: 16px 0 4px; }
-/* The tabs and controls stay at the top. */
-.bar { position: sticky; top: 0; z-index: 10; background: var(--bg); margin: 0 -16px; padding: 0 16px;
-  border-bottom: 1px solid var(--line); }
-nav.tabs { display: flex; flex-wrap: wrap; gap: 2px; }
-nav.tabs a { padding: 8px 14px 6px; color: var(--fg); text-decoration: none; border-bottom: 3px solid transparent; }
-nav.tabs a:hover { background: var(--head); }
-nav.tabs a[aria-current=\"page\"] { border-bottom-color: var(--link); font-weight: 600; }
-.count { display: inline-block; min-width: 1.8em; padding: 0 6px; border-radius: 10px; font-size: 12px;
-  font-weight: 400; text-align: center; color: var(--muted); background: var(--head); border: 1px solid var(--line); }
-#controls { display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: center; padding: 8px 0; }
-#controls label { display: inline-flex; gap: 6px; align-items: center; }
-#controls select, #controls input { font: inherit; padding: 3px 6px; color: var(--fg); background: var(--bg);
-  border: 1px solid var(--line); border-radius: 6px; }
-#controls .status { flex-basis: 100%; }
-#controls .status:empty { display: none; }
-#controls .status p { margin: 2px 0; }
-.filtered b { padding: 0 6px; border-radius: 4px; color: var(--bg); background: var(--link); }
-[id], .scroll { scroll-margin-top: 140px; }
-.intro { max-width: 90ch; margin-top: 0; }
-.columns { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 48px; align-items: start; }
-@media (max-width: 900px) { .columns { grid-template-columns: minmax(0, 1fr); } }
-.columns .summary { margin-top: 4px; }
-.columns .note { max-width: 36em; }
-.columns .summary li { margin-bottom: 6px; }
-table.topics { width: auto; min-width: 26em; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Helvetica, Arial, sans-serif; }
+.top, main, .bar-in { max-width: var(--wide); margin-left: auto; margin-right: auto; padding-left: 16px; padding-right: 16px; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+h1, h2, h3, h4 { line-height: 1.3; }
+h2 { font-size: 18px; margin: 20px 0 6px; }
+h3 { font-size: 15px; margin: 16px 0 6px; }
+h4 { font-size: 14px; margin: 14px 0 4px; }
+small { display: block; color: var(--muted); }
+.hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* The page's first lines: the project, and what is open. */
+.top { padding-top: 18px; padding-bottom: 10px; }
+.top h1 { font-size: 13px; font-weight: 600; margin: 0 0 4px; letter-spacing: 0.01em; }
+.top h1 a { color: var(--muted); }
+.lead { font-size: 17px; line-height: 1.45; margin: 0; max-width: 62em; }
+.lead strong { font-weight: 650; }
+.stamp { margin: 4px 0 0; color: var(--faint); font-size: 12px; }
+/* The bar: one slim line that stays at the top. */
+.bar { position: sticky; top: 0; z-index: 20; background: var(--card); border-bottom: 1px solid var(--line);
+  box-shadow: var(--shadow); }
+.bar-in { display: flex; align-items: center; gap: 10px; height: 44px; position: relative; }
+nav.tabs { display: flex; align-items: stretch; height: 100%; min-width: 0; flex: 0 1 auto; }
+nav.tabs > a, nav.tabs summary { display: flex; align-items: center; gap: 6px; padding: 0 10px; color: var(--fg);
+  white-space: nowrap; border-bottom: 2px solid transparent; text-decoration: none; cursor: pointer; }
+nav.tabs > a:hover, nav.tabs summary:hover { background: var(--hover); text-decoration: none; }
+nav.tabs a[aria-current=\"page\"], nav.tabs details.current > summary { border-bottom-color: var(--accent); font-weight: 600; }
+details.more { position: relative; display: flex; }
+details.more > summary { list-style: none; height: 100%; }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary::after { content: \"\"; border: 4px solid transparent; border-top-color: currentColor;
+  margin-top: 4px; }
+.menu { position: absolute; top: 100%; left: 0; z-index: 30; min-width: 200px; padding: 6px; background: var(--card);
+  border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); }
+.menu a { display: flex; justify-content: space-between; gap: 12px; padding: 6px 10px; color: var(--fg); border-radius: 6px; }
+.menu a:hover { background: var(--hover); text-decoration: none; }
+.menu a[aria-current=\"page\"] { font-weight: 600; background: var(--chosen); }
+.count { display: inline-block; min-width: 1.7em; padding: 0 6px; border-radius: 10px; font-size: 11.5px; line-height: 18px;
+  font-weight: 500; text-align: center; color: var(--muted); background: var(--head); }
+#controls { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
+#controls select, #controls input { font: inherit; font-size: 13px; height: 30px; padding: 0 8px; color: var(--fg);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+#controls select { max-width: 170px; }
+.finder { position: relative; }
+#find { width: 210px; }
+#found { position: absolute; top: 36px; right: 0; z-index: 30; width: min(460px, calc(100vw - 32px)); margin: 0; padding: 6px;
+  list-style: none; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); }
+#found li { display: flex; align-items: baseline; gap: 6px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+#found li[aria-selected=\"true\"] { background: var(--chosen); }
+#found li .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#found li small { display: inline; white-space: nowrap; }
+#found li.none { color: var(--muted); cursor: default; }
+.chip { display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 2px 0 8px; border-radius: 14px;
+  background: var(--chosen); white-space: nowrap; }
+.chip[hidden] { display: none; }
+.chip a { color: var(--fg); font-weight: 600; }
+button.x { font: inherit; font-size: 16px; line-height: 1; width: 24px; height: 24px; padding: 0; color: var(--muted);
+  background: none; border: none; border-radius: 12px; cursor: pointer; }
+button.x:hover { background: var(--head); color: var(--fg); }
+button.icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px;
+  padding: 0; font: inherit; font-weight: 700; color: var(--muted); background: none; border: 1px solid var(--line);
+  border-radius: 15px; cursor: pointer; }
+button.icon:hover { color: var(--fg); background: var(--hover); }
+button.icon.search { display: none; }
+@media (max-width: 1000px) {
+  #find { width: 150px; }
+  #controls select { max-width: 120px; }
+}
+/* On a narrow screen the topic and the finder fold behind a button, and
+   the tabs scroll sideways. */
+@media (max-width: 760px) {
+  .bar-in { gap: 6px; padding-right: 8px; }
+  nav.tabs { flex: 1 1 auto; overflow-x: auto; scrollbar-width: none; }
+  nav.tabs::-webkit-scrollbar { display: none; }
+  nav.tabs > a, nav.tabs summary { padding: 0 8px; }
+  details.more { position: static; }
+  .menu { left: auto; right: 8px; }
+  button.icon.search { display: inline-flex; }
+  #controls { display: none; position: absolute; top: 44px; left: 0; right: 0; padding: 8px 16px; flex-wrap: wrap;
+    background: var(--card); border-bottom: 1px solid var(--line); box-shadow: 0 8px 16px rgba(0, 0, 0, 0.1); }
+  .bar.show-controls #controls { display: flex; }
+  #controls select { max-width: none; flex: 1 1 140px; }
+  .finder { flex: 1 1 180px; }
+  #find { width: 100%; }
+  #found { left: 0; right: auto; }
+}
+main { padding-bottom: 48px; }
+p.filtered { margin: 12px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--chosen); }
+p.filtered b { font-weight: 600; }
+.intro { max-width: 75ch; margin-top: 0; color: var(--muted); }
+.note { color: var(--muted); max-width: 90ch; }
+button.link { font: inherit; color: var(--link); background: none; border: none; padding: 0; cursor: pointer; text-align: left; }
+button.link:hover { text-decoration: underline; }
+/* Terms explain themselves on hover; their definitions live in the help. */
+a.term { color: inherit; text-decoration: underline dotted var(--faint); text-underline-offset: 3px; cursor: help; }
+#tip { position: absolute; z-index: 40; padding: 8px 10px; font-size: 12.5px; line-height: 1.45; color: var(--card);
+  background: var(--fg); border-radius: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2); }
+#tip b { font-weight: 600; }
+/* How to read this page: a slim line until it is opened; once seen, it
+   waits behind the help button. */
+.help { margin: 12px 0 0; }
+.help > summary { display: inline-flex; align-items: center; gap: 6px; color: var(--link); cursor: pointer; list-style: none; }
+.help > summary::-webkit-details-marker { display: none; }
+.help > summary::before { content: \"?\"; display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; font-size: 11px; font-weight: 700; border: 1px solid currentColor; border-radius: 9px; }
+.help[open] > summary .x, .help:not(.seen) > summary .x { display: inline-block; }
+.js .help.seen:not([open]) { display: none; }
+.help[open] { padding: 12px 18px 4px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.help-body { max-width: 80ch; }
+.steps { padding-left: 18px; margin: 10px 0; }
+.steps li { margin-bottom: 4px; }
+.glossary dt { font-weight: 600; margin-top: 10px; }
+.glossary dd { margin: 0; }
+.glossary dd p { margin: 2px 0; }
+.glossary dd details { color: var(--muted); font-size: 13px; }
+.glossary dd details > summary { font-size: 12px; color: var(--link); }
+/* The overview: the first reviews on the left, the rest beside them. */
+.home { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 8px 36px; align-items: start; }
+@media (max-width: 940px) { .home { grid-template-columns: minmax(0, 1fr); } }
+.first > h3, .side h3 { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.first > h3 { margin: 18px 0 8px; }
+.lane-top { margin-bottom: 14px; padding: 6px 16px 4px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.lane-top h4 { display: flex; align-items: baseline; gap: 8px; margin: 8px 0 4px; font-size: 15px; }
+.lane-top h4 small { display: inline; font-weight: 400; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lane-top h4 > a { color: var(--fg); white-space: nowrap; }
+.tally { font-weight: 500; font-size: 12px; color: var(--muted); }
+.lane-top .tally, .box h3 .tally { display: inline-block; padding: 0 6px; border-radius: 10px; background: var(--head); }
+.todo-list { margin: 0; padding: 0; list-style: none; }
+.todo-list li { padding: 6px 0; border-top: 1px solid var(--line); min-width: 0; }
+.todo-list li:first-child { border-top: none; }
+.todo-list .title { display: block; color: var(--fg); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todo-list li .tag { float: right; margin-left: 6px; }
+.todo-list small { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todo-list .empty { color: var(--muted); }
+p.more { margin: 4px 0 8px; font-size: 12.5px; }
+.side { padding-top: 4px; }
+.box { margin: 14px 0; padding: 4px 16px 6px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.box h3 { margin: 12px 0 2px; }
+.box h3 a { color: inherit; }
+.box .hint { margin: 0 0 6px; color: var(--muted); font-size: 12.5px; }
+ul.suites { margin: 0 0 8px; padding: 0; list-style: none; }
+ul.suites li { padding: 4px 0; }
+.pill { display: inline-block; margin-left: 4px; padding: 0 8px; border-radius: 10px; font-size: 11.5px; line-height: 18px;
+  font-weight: 500; color: var(--muted); background: var(--head); white-space: nowrap; }
+.pill.ok { color: var(--low); background: var(--ok-bg); }
+.pill.bad { color: var(--high); background: var(--bad-bg); }
+.pill.warn { color: var(--medium); background: var(--warn-bg); }
+.warnings { padding: 8px 12px 8px 28px; color: var(--high); background: var(--bad-bg); border-radius: 8px; }
+details.fold { margin: 10px 0; }
+details.fold > summary { cursor: pointer; color: var(--muted); }
+details.fold > summary h3 { display: inline; font-size: 14px; color: var(--fg); }
+.summary { padding-left: 20px; max-width: 90ch; }
+.summary li { margin-bottom: 4px; }
+table.topics { width: auto; min-width: 22em; }
 table.topics th, table.topics td { padding: 3px 8px; }
-table.topics th[scope=\"row\"] { position: static; background: none; }
 table.topics th[scope=\"row\"] { font-weight: 400; }
 table.topics td { white-space: nowrap; }
 table.topics tr.none { color: var(--muted); }
 table.topics tr.sub th[scope=\"row\"] { padding-left: 1.6em; }
-.bar-fill { display: inline-block; height: 10px; margin-right: 8px; border-radius: 2px; background: var(--link);
-  opacity: 0.55; vertical-align: middle; }
-small.topics { color: var(--link); }
-.lane-picker { display: flex; gap: 4px; margin: 8px 0; }
-.lane-picker button { font: inherit; padding: 6px 14px; cursor: pointer; color: var(--fg); background: var(--head);
-  border: 1px solid var(--line); border-radius: 6px; }
-.lane-picker button[aria-selected=\"true\"] { background: var(--bg); border-color: var(--link); font-weight: 600; }
+.bar-fill { display: inline-block; height: 8px; margin-right: 8px; border-radius: 2px; background: var(--accent);
+  opacity: 0.5; vertical-align: middle; }
+/* The review order: a lane at a time, a row a pull request on two lines. */
+.lane-picker { display: flex; flex-wrap: wrap; gap: 4px; margin: 16px 0 6px; }
+.lane-picker button { font: inherit; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px;
+  cursor: pointer; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+.lane-picker button[aria-selected=\"true\"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
+.purpose { margin: 4px 0 10px; color: var(--muted); }
+.purpose a.term { color: var(--fg); font-weight: 600; }
+table.rows { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; background: var(--card);
+  border: 1px solid var(--line); border-radius: 12px; }
+table.rows col.c-place { width: 64px; }
+table.rows col.c-time { width: 84px; }
+table.rows col.c-radius { width: 96px; }
+table.rows col.c-votes { width: 76px; }
+table.rows th { position: sticky; top: 44px; z-index: 5; text-align: left; vertical-align: bottom; padding: 8px 10px 6px;
+  font-weight: 600; font-size: 12.5px; background: var(--head); border-bottom: 1px solid var(--line); }
+table.rows thead th:first-child { border-top-left-radius: 12px; }
+table.rows thead th:last-child { border-top-right-radius: 12px; }
+table.rows th small { font-weight: 400; font-size: 11.5px; }
+table.rows th.num, table.rows td.num { text-align: right; }
+button.sort { font: inherit; font-weight: 600; padding: 0; color: var(--fg); background: none; border: none; cursor: pointer;
+  white-space: nowrap; }
+button.sort:hover { color: var(--link); }
+table.rows td { padding: 8px 10px; vertical-align: top; border-top: 1px solid var(--line); }
+table.rows tbody tr:first-child td { border-top: none; }
+tr.row { cursor: pointer; }
+tr.row:hover td { background: var(--hover); }
+tr.row.chosen td { background: var(--chosen); }
+tr.row td.num { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+button.expand { font: inherit; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; padding: 0; color: var(--fg);
+  background: none; border: none; cursor: pointer; font-variant-numeric: tabular-nums; }
+button.expand::before { content: \"\"; border: 4px solid transparent; border-left: 5px solid var(--faint); margin-right: 1px; }
+tr.open button.expand::before { border: 4px solid transparent; border-top: 5px solid var(--faint); margin: 3px 2px 0 0; }
+td.pr { min-width: 0; }
+td.pr .line, td.pr .why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.pr .line .title { font-weight: 500; }
+td.pr .why { color: var(--muted); font-size: 12.5px; margin-top: 1px; }
+.tag { display: inline-block; padding: 0 6px; font-size: 11.5px; line-height: 17px; color: var(--muted);
+  border: 1px solid var(--line); border-radius: 8px; }
+tr.detail td { padding: 4px 16px 14px 74px; background: var(--hover); border-top: none; }
+tr.chosen + tr.detail td { background: var(--chosen); }
+dl.facts { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 6px 14px; margin: 4px 0 0; }
+dl.facts dt { color: var(--muted); font-size: 12.5px; padding-top: 1px; }
+dl.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+dl.facts small { font-size: 12.5px; }
+dl.facts dd > div { margin-bottom: 2px; }
+p.shown-rows { color: var(--muted); font-size: 12.5px; }
+p.shown-rows button { margin-left: 4px; }
+.sentinel { height: 1px; }
+@media (max-width: 760px) {
+  table.rows col.c-radius, table.rows col.c-votes { width: 0; }
+  table.rows .radius, table.rows .votes { display: none; }
+  table.rows col.c-place { width: 62px; }
+  table.rows th small { display: none; }
+  table.rows col.c-time { width: 66px; }
+  tr.detail td { padding-left: 12px; }
+  dl.facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  dl.facts dt { margin-top: 8px; }
+}
+.tier { white-space: nowrap; font-weight: 600; }
+.tier b { display: inline-block; min-width: 18px; font-size: 11px; line-height: 17px; text-align: center; border-radius: 4px;
+  color: var(--card); }
+.tier.low { color: var(--low); } .tier.low b { background: var(--low); }
+.tier.medium { color: var(--medium); } .tier.medium b { background: var(--medium); }
+.tier.high { color: var(--high); } .tier.high b { background: var(--high); }
+/* Merge together: a card for each set. */
+article.plan { margin: 16px 0; padding: 4px 20px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+article.plan h3 { font-size: 17px; margin: 14px 0 2px; }
+article.plan h4 { font-size: 13px; margin: 14px 0 4px; color: var(--muted); font-weight: 600; }
+p.verdict { margin: 0 0 10px; }
+p.verdict b { font-weight: 650; }
+ol.suite, ul.out { margin: 0; padding: 0; list-style: none; }
+ol.suite { counter-reset: suite; }
+ol.suite li, ul.out li { position: relative; padding: 6px 0 6px 30px; border-top: 1px solid var(--line); }
+ol.suite li:first-child, ul.out li:first-child { border-top: none; }
+ol.suite li::before { counter-increment: suite; content: counter(suite); position: absolute; left: 0; top: 6px;
+  width: 22px; text-align: right; color: var(--faint); font-variant-numeric: tabular-nums; }
+ul.out li { padding-left: 0; }
+ol.suite li, ul.out li, p.built { overflow-wrap: anywhere; }
+ol.suite small, ul.out small { font-size: 12.5px; }
+p.built { margin: 10px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--head); font-size: 13px; }
+details.diagram .app { overflow-x: auto; }
 .entry { border-top: 1px solid var(--line); }
 /* Issues on the left and their fixes on the right, each shaded. */
 table.fixes td { width: 50%; padding: 8px 10px; }
@@ -2866,56 +3512,27 @@ table.fixes .fix { background: var(--fix-bg); text-align: right; }
 table.fixes td p { margin: 0 0 6px; }
 table.fixes tbody.problem { border-top: 2px solid var(--bg); }
 td.bump p { margin: 0 0 4px; }
-a { color: var(--link); }
-code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
-pre.printed { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; overflow: auto; max-height: 24em; margin: 4px 0 8px; }
-small { display: block; color: var(--muted); }
+pre.printed { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; overflow: auto; max-height: 24em; margin: 4px 0 8px;
+  padding: 8px 10px; background: var(--head); border-radius: 6px; }
 small.note { margin-top: 2px; }
-ul.checks { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
+ul.checks { margin: 0; padding-left: 18px; }
 ul.checks li::marker { color: var(--medium); }
 ul.checked li { margin-bottom: 4px; }
-.summary, .warnings { padding-left: 20px; }
-.warnings { color: var(--high); }
-.legend { margin: 8px 0; }
-.todo-lists { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 32px; align-items: start; }
-@media (max-width: 1100px) { .todo-lists { grid-template-columns: minmax(0, 1fr); } }
-.todo-lists h5 { font-size: 1em; margin: 12px 0 2px; }
-.todo-lists h5 small { display: inline; font-weight: 400; }
-.todo-lists p { margin: 4px 0; }
-.todo-list { margin: 4px 0; padding-left: 18px; }
-.todo-list li { margin-bottom: 6px; }
-.todo-list .empty { list-style: none; margin-left: -18px; color: var(--muted); }
-p.more { font-size: 12px; }
-th small { font-weight: 400; }
-a.place { font-weight: 600; }
-.legend dt { font-weight: 600; margin-top: 6px; }
-.legend dd { margin: 0 0 0 16px; max-width: 80ch; }
-/* The table scrolls in its own box, so its header stays visible in it. */
-/* The box fits below the bar, so the page can scroll all of it into view. */
-.scroll { overflow: auto; max-height: calc(100vh - 150px); border-bottom: 1px solid var(--line); }
-table { border-collapse: collapse; width: 100%; }
-th, td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--line); }
-th { position: sticky; top: 0; background: var(--head); font-weight: 600; }
-.lane td:nth-child(1) { min-width: 9em; max-width: 12em; color: var(--muted); }
-.lane td:nth-child(2) { min-width: 18em; }
-.lane td:nth-child(3) { max-width: 16em; }
-.lane td:nth-child(6) { min-width: 13em; }
-.lane td:nth-child(7) { min-width: 8em; }
-.lane td:nth-child(8) { min-width: 18em; }
-tr:target, tr.chosen { outline: 2px solid var(--link); outline-offset: -2px; }
-.tier { white-space: nowrap; font-weight: 600; }
-.tier b { display: inline-block; min-width: 1.5em; text-align: center; border-radius: 4px;
-  color: var(--bg); }
-.tier.low { color: var(--low); } .tier.low b { background: var(--low); }
-.tier.medium { color: var(--medium); } .tier.medium b { background: var(--medium); }
-.tier.high { color: var(--high); } .tier.high b { background: var(--high); }
-.tag { display: inline-block; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; }
+/* The other tables scroll sideways in their own box, never the page. */
+.scroll { overflow-x: auto; max-width: 100%; }
+table { border-collapse: collapse; }
+.tab table:not(.rows) { width: 100%; }
+.tab table:not(.rows) th, .tab table:not(.rows) td { text-align: left; vertical-align: top; padding: 6px 8px;
+  border-bottom: 1px solid var(--line); }
+.tab table:not(.rows) thead th { background: var(--head); font-weight: 600; }
 details summary { cursor: pointer; }
 details ul, .evidence { margin: 4px 0; padding-left: 18px; }
+[id] { scroll-margin-top: 60px; }
 /* The views. */
 small.inline { display: inline; }
-.note { color: var(--muted); max-width: 100ch; }
-.scrollbox { overflow: auto; max-height: 78vh; position: relative; }
+.scrollbox { overflow: auto; max-height: 78vh; position: relative; background: var(--card); border: 1px solid var(--line);
+  border-radius: 12px; padding: 8px; }
+p.summary-line { font-size: 15px; margin: 8px 0 4px; }
 button.fold, button.link { font: inherit; color: var(--link); background: none; border: none;
   padding: 0; cursor: pointer; text-align: left; }
 button.fold { font-style: italic; }

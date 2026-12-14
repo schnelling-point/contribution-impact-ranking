@@ -530,42 +530,86 @@ a GitHub App can post one (stage 2 of the
 
 ## The report page
 
-`report` writes `index.html`, `report.csv` and `report.json`. The page is a
-row of tabs, one subject each:
+`report` writes `index.html`, `report.csv` and `report.json`. The page
+answers one question first: what to review next, and why. It opens on a
+line saying what the project is and who can open pull requests, both from
+the target's `about` and `contributors`, and how many pull requests are
+open, split into those waiting for review and those waiting on their
+authors or other work. Below it, the overview lists the first three pull
+requests of each review lane, each on two lines: its title, and why it is
+there (what it fixes, what it edits and reaches, its review time, the
+conflicts it settles, what its description claims). Beside them are each
+lane's merge plan, whom to ask to split their work, and what may close.
+
+Tabs sit in one slim bar that stays at the top, with the topic filter and
+the finder at its right; the tabs used least are in a "More" menu. On a
+narrow screen the tabs scroll sideways and the filter and finder fold
+behind a button.
 
 | Tab | Holds |
 |---|---|
-| Overview | What to do next: the first reviews in each lane, the pull requests to ask their authors to split, and those that may close; counts per topic; a glossary of every term with the target's own rules |
-| Review order | A table per lane |
+| Overview | The first reviews in each lane, the lanes' merge plans, the pull requests to ask their authors to split, and those that may close; folded, the counts per topic and per lane |
+| Review order | One lane at a time, a row per pull request |
 | Merge together | A merge plan for each review lane and each topic with two or more pull requests, and how each built, if it was built |
+| Reach map | View 4 |
 | Checks | Each check with the pull requests that break it, in review order |
 | Work graph | View 1 below |
 | Duplicates | View 2, and every cluster with its evidence |
 | Stacks | View 3, and the series |
-| Reach map | View 4 |
 | Issues | Open issues with fixes waiting to merge, grouped into problems, and the pull requests that fix them, smallest first |
 | Dependencies | Every dependency an open pull request bumps in a manifest, with what the revision requires now |
 | Repeated code | The families of repeated code, and the open pull requests that edit or add copies |
 
-Each row of the review order carries the reason for its place, with the
-parts of its score. For a target with `[fixes]` or `[claims]`, a row also
-has one short line on what it fixes and what its description says, such as
-"Fixes wrong results. Its blast radius is 233 end points. The description
-mentions M2 Max; no benchmark." For a fix that comes first, the reason
-for its place gives its severity, and its score shows its severity's
-weight and its blast radius as factors. The glossary explains both, and
-`analyze` and `related` give the same lines as text. `report.json` has each change's
-`fix` (its `severity` and where it came `from`) and `claims`, and
-`report.csv` has them in columns after the others.
+**Rows.** A row of the review order is two lines: its place, risk, number
+and title, then the short reasons for its place, with its review time,
+blast radius and votes in columns that sort. Reach is said in words, such
+as "edits 1 area; 30 more import it" or "could affect 233 of 236 end
+points", and adds up the same way in the row, its details and the reach
+map. A waiting row gives what it waits on once. Opening a row shows its
+details in place: the reason for its place with the parts of its score,
+what it fixes and what its description says, its checks, size, risk, votes
+and related work. For a fix that comes first, the reason for its place
+gives its severity, and its score shows its severity's weight and its
+blast radius as factors. `analyze` and `related` give the same facts as
+text. `report.json` has each change's `fix` (its `severity` and where it
+came `from`) and `claims`, and `report.csv` has them in columns after the
+others.
+
+**Merge plans.** Each lane's plan is a card: the lane, how many of its
+first pull requests merge cleanly together, whether the set built and
+passed its tests, the set in merge order with full titles, and what was
+left out and why. Each pull request in a set can also be merged on its
+own, and the card gives a `git pull` line for each. A built set says which
+branch it was built as (`picks-fast` for the fast lane) and keeps the build
+output folded.
+
+**Help.** "How to read this page" is a folded section above the tabs: a
+few lines on lanes, places, rows, topics and the finder, then each term
+with a short definition and, folded under it, the target's own rules for
+it. Terms on the page (lane, place, score, reach, blast radius, effective
+lines) are underlined and show their short definition on hover or tap.
+Once a reader has seen the help, it is hidden behind the help button in
+the bar; the browser remembers this, and the page works the same where
+it can't.
 
 The topic filter applies to every tab at once, with counts such as "12 of
-102". A pull request chosen in one tab stays chosen in the others. The tab,
-topic, lane and pull request are kept in the URL
-(`#tab=graph&topic=core-training&pr=3668`), so a view can be linked from an
-issue or a chat, and `#pr-3668` opens that row. Without JavaScript, the
-tabs are sections of one page. The filter takes one topic at a time: each
-view's folding is computed and tested in Rust for every topic, and there
-are too many combinations of topics to do the same for those.
+102". The finder goes to a pull request by its number or words of its
+title, and Enter picks the best match. A pull request chosen in one tab
+stays chosen in the others. The tab, topic, lane and pull request are kept
+in the URL (`#tab=graph&topic=core-training&pr=3668`), so a view can be
+linked from an issue or a chat, and `#pr-3668` opens that row. The filter
+takes one topic at a time: each view's folding is computed and tested in
+Rust for every topic, and there are too many combinations of topics to do
+the same for those.
+
+**Size.** A large backlog makes a large page, so the review order's rows
+are drawn by the script from data in the page, a screenful at a time and
+more as the reader scrolls; switching lanes or typing in the finder redraws
+only what is shown. Each row's details are written in Rust as escaped
+markup and inserted when the row is opened, and the items two pull
+requests both change are kept once for the pair, not once in each row.
+Without JavaScript, the page shows the overview and the other tabs as
+sections, and points to `report.csv` for the full order.
 
 **Issues are counted as problems.** Several issues can report one problem:
 #1810, #3272 and #3985 all ask for Vulkan, and #4110 fixes all three. Two
@@ -623,7 +667,7 @@ is dropped, only folded.
 **How it is built.** What each view shows and folds is decided in Rust
 (`views`), for the whole backlog and for each topic, and tested against
 fixtures. The page carries that as JSON, and a script in the page draws it
-as SVG. The tables are rendered in Rust and need no script. A page opened
+as SVG. The other tables are rendered in Rust and need no script. A page opened
 from disk can't fetch a file beside it, so the data and the script are both
 in the page, which then works from disk, from Pages or offline. There is no
 server, build step or library: the layered layout (layers by longest path,
@@ -854,7 +898,8 @@ theirs into their own repository. The comments in
 [`targets/huggingface-candle.toml`](../targets/huggingface-candle.toml)
 document the schema:
 
-- `[repository]`: `owner`, `name` and `branch`
+- `[repository]`: `owner`, `name` and `branch`, and `about` and
+  `contributors`, the sentences the report page opens with
 - `[board]`: the Projects board's `url`
 - `[endpoints.<kind>]`: `paths` and `exclude`
 - `[[types.<name>]]`: rules with `match`, `paths`, `files`, `adds`,

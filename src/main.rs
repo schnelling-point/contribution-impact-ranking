@@ -675,7 +675,7 @@ fn build_report(
     // the graph is a warning too.
     let graph = codegraph::read(&work, &commit, &classifier, &scorer, &gathered.facts)
         .unwrap_or_else(|error| codegraph::CodeGraph::failed(format!("{error:#}")));
-    let report = Report::build(&Inputs {
+    let mut report = Report::build(&Inputs {
         repo: &repo,
         rev,
         commit: &commit,
@@ -694,6 +694,10 @@ fn build_report(
         repeats: &repeats,
         graph: &graph,
     });
+    report.about = report::About {
+        project: config.repository.about.clone(),
+        contributors: config.repository.contributors.clone(),
+    };
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }

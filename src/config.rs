@@ -604,6 +604,14 @@ pub struct Repository {
     /// is compared with that branch.
     #[serde(default = "main_branch")]
     pub branch: String,
+    /// What the project is, as a sentence, for the first line of the report
+    /// page: "Candle, a machine learning framework for Rust."
+    #[serde(default)]
+    pub about: Option<String>,
+    /// Who can open pull requests, as a sentence, for the same line:
+    /// "Anyone can open a pull request."
+    #[serde(default)]
+    pub contributors: Option<String>,
 }
 
 fn main_branch() -> String {

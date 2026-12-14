@@ -19,6 +19,9 @@
 owner = "leanprover-community"
 name = "mathlib4"
 branch = "master"
+# The first line of the report page, as in Candle's config.
+about = "Mathlib, the community's library of mathematics for the Lean theorem prover."
+contributors = "Anyone can open a pull request here, unlike in Lean itself."
 
 # No board: the daily run writes the page and the history.
 

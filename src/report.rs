@@ -111,6 +111,18 @@ pub struct Report {
     /// The plans whose sets were built (`report --built`). Each is shown
     /// with its plan.
     pub built: Vec<crate::fork::BuiltPlan>,
+    /// What the target's config says about the project, for the page's
+    /// first line. It isn't part of the JSON.
+    #[serde(skip)]
+    pub about: About,
+}
+
+/// What the project is and who can open pull requests, each a sentence
+/// from the target's config, or `None` where the config doesn't say.
+#[derive(Debug, Clone, Default)]
+pub struct About {
+    pub project: Option<String>,
+    pub contributors: Option<String>,
 }
 
 /// The rules in the target's config that set a change's risk tier and
@@ -922,6 +934,7 @@ impl Report {
             rank_weights: *inputs.rank,
             together: Vec::new(),
             built: Vec::new(),
+            about: About::default(),
             lanes,
             warnings: {
                 let mut warnings = warnings(gathered, inputs.rev);

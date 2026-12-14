@@ -33,8 +33,10 @@ For each open pull request it works out:
   blast radius, so a fix to code that most of the project uses comes
   early. Base pull requests come before the ones stacked on them.
 
-The result is a static HTML page, with CSV and JSON alongside. Reports for
-the current targets are rebuilt daily:
+The result is a static HTML page, with CSV and JSON alongside. It opens on
+what to review first in each lane and why, with each lane's merge plan
+beside it; the details, the graphs and a "How to read this page" section
+are a click away. Reports for the current targets are rebuilt daily:
 <https://schnelling-point.github.io/contribution-impact-ranking/>.
 
 Current targets are [huggingface/candle](https://github.com/huggingface/candle)

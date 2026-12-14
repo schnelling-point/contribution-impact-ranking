@@ -196,13 +196,36 @@ fn problem_of(html: &str, number: u64) -> &str {
     &html[start..end]
 }
 
-/// A change's row in the HTML.
-fn row(html: &str, number: u64) -> &str {
+/// The page's rows' data, which its script draws the review order from.
+fn rows_data(html: &str) -> serde_json::Value {
     let start = html
-        .find(&format!("<tr id=\"pr-{number}\" "))
-        .unwrap_or_else(|| panic!("no row for #{number}"));
-    let end = start + html[start..].find("</tr>").unwrap();
-    &html[start..end]
+        .find("<script type=\"application/json\" id=\"rows-data\">")
+        .expect("no rows");
+    let json = &html[start..];
+    let json = &json[json.find('>').unwrap() + 1..json.find("</script>").unwrap()];
+    serde_json::from_str(json).unwrap()
+}
+
+/// Each change's row in the review order, as the page's script draws it:
+/// its line of why it is where it is, and its details.
+fn rows(html: &str) -> BTreeMap<u64, String> {
+    let data = rows_data(html);
+    (data["rows"].as_object().unwrap().iter())
+        .map(|(number, row)| {
+            let why: Vec<&str> = (row["why"].as_array().unwrap().iter())
+                .filter_map(|part| part.as_str())
+                .collect();
+            let shown = format!("{}\n{}", why.join(" - "), row["detail"].as_str().unwrap());
+            (number.parse().unwrap(), shown)
+        })
+        .collect()
+}
+
+/// A change's row: see [`rows`].
+fn row(html: &str, number: u64) -> String {
+    rows(html)
+        .remove(&number)
+        .unwrap_or_else(|| panic!("no row for #{number}"))
 }
 
 /// The HTML between `from` and the next heading or `</section>`.
@@ -375,15 +398,17 @@ fn the_3668_stack_shows_its_bases_and_comes_after_them() {
 fn the_packed_neon_gemm_overlaps_the_cpu_series_in_three_files() {
     let (report, views) = views();
     let html = report::html(&report, &views).unwrap();
+    // A row lists its overlaps from the page's data when opened. The data
+    // keeps each pair once, naming files by their place in a list.
     let neon = row(&html, 3723);
-    let start = neon
-        .find(&format!("<li>{}: ", link(3667)))
+    assert!(neon.contains("<details class=\"overlaps\" data-pr=\"3723\"><summary>overlaps "));
+    let data = rows_data(&html);
+    let names = data["names"].as_array().unwrap();
+    let overlap = (data["overlaps"].as_array().unwrap().iter())
+        .find(|o| o[0] == 3667 && o[1] == 3723)
         .expect("an overlap with #3667");
-    let overlap = &neon[start..start + neon[start..].find("</li>").unwrap()];
-    let files: Vec<&str> = overlap
-        .split("<code>")
-        .skip(1)
-        .map(|file| &file[..file.find("</code>").unwrap()])
+    let files: Vec<&str> = (overlap[2].as_array().unwrap().iter())
+        .map(|file| names[file[0].as_u64().unwrap() as usize].as_str().unwrap())
         .collect();
     assert_eq!(
         files,
@@ -980,7 +1005,7 @@ fn a_module_graph_counts_the_modules_downstream_of_a_change() {
     assert!(html.contains("from the graph of the 11180 modules at the revision"));
     assert!(!html.contains("from a graph of the 11180 items"));
     // The tab and the glossary describe reach through imports, not code.
-    assert!(html.contains("ones it reaches through imports >"));
+    assert!(html.contains("~ those it edits, and &gt; those that import it"));
     assert!(html.contains("those whose modules import a module it edits"));
     assert!(html.contains("the toolchain, the lakefile or the package manifest"));
     assert!(!html.contains("whose code uses code it edits"));
@@ -999,7 +1024,7 @@ fn a_module_graph_counts_the_modules_downstream_of_a_change() {
     assert!(rust.changes.iter().all(|c| c.downstream.is_none()));
     assert!(!report::csv(&rust).contains("downstream"));
     let html = report::html(&rust, &rust_views).unwrap();
-    assert!(html.contains("ones it reaches through code >"));
+    assert!(html.contains("~ those it edits, and &gt; those that use its code"));
     assert!(html.contains("those whose code uses code it edits"));
     assert!(!html.contains("import a module it edits"));
     assert!(
@@ -1498,8 +1523,8 @@ fn a_subtopic_covers_part_of_its_topic_and_implies_it() {
 
     // The page lists a subtopic under its topic by the part of its name
     // after the slash. A row shows only the subtopic, which implies the
-    // topic, but its data-topics attribute has both, so the filter finds
-    // it under either.
+    // topic, but the page's data gives both, so the filter finds it under
+    // either.
     let html = report::html(&report, &views).unwrap();
     let table = &html[html.find("<table class=\"topics\">").unwrap()..];
     let table = &table[..table.find("</table>").unwrap()];
@@ -1525,10 +1550,9 @@ fn a_subtopic_covers_part_of_its_topic_and_implies_it() {
         .collect();
     assert!(shown.contains(&"model-abstraction/kv-cache"));
     assert!(!shown.contains(&"model-abstraction"));
-    let start = kv.find("data-topics=\"").unwrap() + "data-topics=\"".len();
-    let tags = &kv[start..start + kv[start..].find('"').unwrap()];
+    let tags = &views.prs[&3665].topics;
     for name in ["model-abstraction", "model-abstraction/kv-cache"] {
-        assert!(tags.split(' ').any(|t| t == name), "{name} in {tags}");
+        assert!(tags.iter().any(|t| t == name), "{name} in {tags:?}");
     }
 
     // Subtopics are ordered by count, not by name: a subtopic with a single
@@ -1725,11 +1749,11 @@ fn the_core_training_filter_limits_every_tab_to_its_work() {
         .collect();
     expected.sort_unstable();
     assert_eq!(in_tree, expected);
-    // In the tables, each row, cluster, series and issue lists the topics
-    // it is shown under, for the page's filter.
+    // Each row's data, and each cluster, series and issue in the tables,
+    // lists the topics it is shown under, for the page's filter.
     let html = report::html(&report, &views).unwrap();
-    assert!(row(&html, 4082).starts_with("<tr id=\"pr-4082\" data-topics=\"core-training "));
-    assert!(row(&html, 3458).contains("data-topics=\"add-model "));
+    assert!(views.prs[&4082].topics.iter().any(|t| t == "core-training"));
+    assert!(views.prs[&3458].topics.iter().any(|t| t == "add-model"));
     assert!(
         problem_of(&html, 2168).starts_with("<tbody class=\"problem\" data-topics=\"core-training")
     );
@@ -1741,7 +1765,7 @@ fn the_core_training_filter_limits_every_tab_to_its_work() {
 }
 
 #[test]
-fn the_page_opens_on_what_to_do_then_the_topics() {
+fn the_page_opens_on_the_first_reviews_then_the_topics() {
     let (mut report, views) = views();
     // Add a topic that only issues have; it gets no bar beside its count
     // of 0.
@@ -1764,11 +1788,11 @@ fn the_page_opens_on_what_to_do_then_the_topics() {
             "overview",
             "review",
             "together",
+            "reach",
             "checks",
             "graph",
             "duplicates",
             "stacks",
-            "reach",
             "issues",
             "dependencies",
             "repeats"
@@ -1782,18 +1806,16 @@ fn the_page_opens_on_what_to_do_then_the_topics() {
         assert!(found > at, "{tab}");
         at = found;
     }
-    // The overview starts with what to do, then counts the topics, largest
-    // first, each linked to its review order; pull requests with no topic
-    // are counted last.
+    // The overview starts with the first reviews of each lane, then counts
+    // the topics, largest first, each linked to its review order; pull
+    // requests with no topic are counted last.
     let overview = &html[html.find("<section id=\"overview\"").unwrap()
         ..html.find("<section id=\"review\"").unwrap()];
     assert!(overview.starts_with(
-        "<section id=\"overview\" class=\"tab\">\n<h2>Overview</h2>\n<div class=\"todo\">\n\
-         <h3>What to do</h3>"
+        "<section id=\"overview\" class=\"tab\">\n<h2 class=\"hide\">Overview</h2>\n\
+         <div class=\"home\">\n<div class=\"first\">\n<h3>Review first</h3>"
     ));
-    assert!(
-        overview.find("<h3>Topics</h3>").unwrap() > overview.find("<h4>May close</h4>").unwrap()
-    );
+    assert!(overview.find("<h3>Topics</h3>").unwrap() > overview.find("<h3>May close ").unwrap());
     // Each row gives a topic's name and its count of pull requests. The
     // count follows a bar, except for a topic that only issues have.
     let table = &overview[overview.find("<table class=\"topics\">").unwrap()..];
@@ -1863,12 +1885,10 @@ fn the_page_opens_on_what_to_do_then_the_topics() {
          requests</li>",
         report.bumped.len()
     )));
-    // Reported pull requests may be closed, so the page doesn't call them
-    // open.
+    // The page opens on how many pull requests are open.
     assert!(html.contains(&format!(
-        "{} pull requests and {} open issues with fixes",
-        report.changes.len(),
-        report.issues.len()
+        "<strong>{} open pull requests</strong>: ",
+        report.changes.len()
     )));
 }
 
@@ -2165,7 +2185,7 @@ fn a_single_issue_is_described_in_the_singular() {
     ));
 }
 
-/// The pull requests in the first list under "What to do" after `heading`,
+/// The pull requests in the first list on the overview after `heading`,
 /// each with whether it is hidden until a topic filter shows it.
 fn todo_list(html: &str, heading: &str) -> Vec<(u64, bool)> {
     let at = html.find(heading).unwrap_or_else(|| panic!("no {heading}"));
@@ -2228,29 +2248,19 @@ fn breaking(report: &Report, checks: &[&str]) -> Vec<u64> {
 }
 
 #[test]
-fn what_to_do_lists_the_next_reviews_and_whom_to_ask() {
+fn the_overview_lists_the_first_reviews_and_whom_to_ask() {
     let (report, views) = views();
     let html = report::html(&report, &views).unwrap();
-    let todo =
-        &html[html.find("<div class=\"todo\">").unwrap()..html.find("<h3>Topics</h3>").unwrap()];
-    // The terms the lists use are explained before the lists and linked to
-    // the glossary, where each term has an id.
-    let lists = todo.find("<h4>Review next</h4>").unwrap();
-    for term in [
-        "term-lane",
-        "term-tier",
-        "term-reach",
-        "term-votes",
-        "term-effective-lines",
-    ] {
-        assert!(
-            todo.find(&format!("<a href=\"#{term}\">")).unwrap() < lists,
-            "{term}"
-        );
-    }
+    let home =
+        &html[html.find("<div class=\"home\">").unwrap()..html.find("<h3>Topics</h3>").unwrap()];
+    // Each term the page uses has an id in the help, which is folded
+    // before the overview.
     for term in [
         "lane",
+        "place",
+        "score",
         "reach",
+        "blast-radius",
         "effective-lines",
         "tier",
         "types",
@@ -2260,44 +2270,48 @@ fn what_to_do_lists_the_next_reviews_and_whom_to_ask() {
     ] {
         assert!(html.contains(&format!("<dt id=\"term-{term}\">")), "{term}");
     }
-    // The glossary follows the lists, and comes before the topics.
-    let glossary = todo.find("<details id=\"glossary\"").unwrap();
-    assert!(glossary > todo.find("<h4>May close</h4>").unwrap());
-    assert!(todo.contains(&format!(" at {:.0} an hour.", report.lines_per_hour)));
-    // Each lane's next three pull requests, in review order, with their
-    // size and votes.
+    let help = html.find("<details id=\"help\" class=\"help\">").unwrap();
+    assert!(help < html.find("<section id=\"overview\"").unwrap());
+    assert!(html.contains(&format!(
+        "Review time assumes {:.0} an hour.",
+        report.lines_per_hour
+    )));
+    // Each review lane's first three pull requests, in review order.
     for lane in Lane::REVIEW {
         let name = lane.name();
-        let heading = format!("<h5>{}{} lane", name[..1].to_uppercase(), &name[1..]);
-        let listed = todo_list(todo, &heading);
+        let heading = format!(
+            "<h4><a href=\"#lane-{name}\">{}{} lane</a>",
+            name[..1].to_uppercase(),
+            &name[1..]
+        );
+        let listed = todo_list(home, &heading);
         lists_the_first_of_each_topic(&report, &report.lanes[&lane], &listed, 3);
     }
+    assert!(!home.contains("Waiting lane"));
+    // Each says why it is there, with the same review time as its row.
+    let data = rows_data(&html);
     let first = report.lanes[&Lane::Careful][0];
-    let change = report.change(first).unwrap();
-    assert!(todo.contains(&format!(
-        "<small>place 1; {} effective line{}, about ",
-        change.size.effective.round(),
-        if change.size.effective.round() == 1.0 {
-            ""
-        } else {
-            "s"
-        }
-    )));
+    let careful = &home[home.find("<a href=\"#lane-careful\">").unwrap()..];
+    let entry = &careful[careful.find(&format!("href=\"#pr-{first}\"")).unwrap()..];
+    let entry = &entry[..entry.find("</li>").unwrap()];
+    let time = data["rows"][first.to_string()]["time"].as_str().unwrap();
+    assert!(entry.contains(&format!(" &#xb7; {time}")), "{entry}");
     // The lists of whom to ask to split their work and of what may close
     // are in review order.
     let split = breaking(&report, &["too-large", "edits-others"]);
-    lists_the_first_of_each_topic(&report, &split, &todo_list(todo, "<h4>Ask the authors"), 5);
-    assert!(todo.contains(&format!(
+    let asked = todo_list(home, "<h3>Ask the authors to split ");
+    lists_the_first_of_each_topic(&report, &split, &asked, 3);
+    assert!(home.contains(&format!(
         "<span class=\"tally\" data-all=\"{}\"",
         split.len()
     )));
     let close = breaking(&report, &["duplicates", "fixes-closed"]);
     assert!(!close.is_empty());
-    lists_the_first_of_each_topic(&report, &close, &todo_list(todo, "<h4>May close</h4>"), 5);
+    lists_the_first_of_each_topic(&report, &close, &todo_list(home, "<h3>May close "), 3);
     // #3458 breaks the too-large check, and adds Qwen3-Embedding while
     // editing Gemma 4.
-    if split.iter().take(5).any(|n| *n == 3458) {
-        assert!(todo.contains("adds "));
+    if split.iter().take(3).any(|n| *n == 3458) {
+        assert!(home.contains("adds "));
     }
 }
 
@@ -2306,7 +2320,7 @@ fn a_tally_counts_each_topic() {
     let (report, views) = views();
     let html = report::html(&report, &views).unwrap();
     let close = breaking(&report, &["duplicates", "fixes-closed"]);
-    let at = html.find("<h4>May close</h4>").unwrap();
+    let at = html.find("<h3>May close ").unwrap();
     let tally = &html[at + html[at..].find("data-by-topic=\"").unwrap() + 15..];
     let tally = &tally[..tally.find('"').unwrap()];
     for pair in tally.split(' ') {
@@ -2327,26 +2341,18 @@ fn a_tally_counts_each_topic() {
 }
 
 #[test]
-fn each_row_links_to_itself_and_says_why_it_is_at_its_place() {
+fn each_row_says_why_it_is_at_its_place() {
     let (report, views) = views();
     let html = report::html(&report, &views).unwrap();
-    // Each column's header says what the column shows.
-    for (name, gloss) in [
-        ("Place", "in the lane, and why"),
-        ("Reach", "end points +added ~edited, and blast radius"),
-        ("Size", "effective lines"),
-        ("Risk", "tier H, M or L, and why"),
-    ] {
-        assert!(html.contains(&format!(
-            "<th scope=\"col\">{name}<small>{gloss}</small></th>"
-        )));
-    }
+    // Every pull request has a row, which gives its place in its lane.
+    let all = rows(&html);
     for change in &report.changes {
-        let row = row(&html, change.number);
+        let lane = report.lanes[&change.lane].len();
         assert!(
-            row.contains(&format!(
-                "<td><a class=\"place\" href=\"#pr-{0}\" title=\"A link to this row\">{1}</a><small>",
-                change.number, change.rank
+            all[&change.number].contains(&format!(
+                "<dt>Place</dt><dd>{} of {lane} in the {} lane<small>",
+                change.rank,
+                change.lane.name()
             )),
             "#{}",
             change.number
@@ -2430,8 +2436,8 @@ fn adding_an_end_point_and_editing_others_is_a_reason_to_split() {
     let html = report::html(&report, &views).unwrap();
     let split = breaking(&report, &["too-large", "edits-others"]);
     assert!(split.contains(&3458));
-    let listed = todo_list(&html, "<h4>Ask the authors");
-    lists_the_first_of_each_topic(&report, &split, &listed, 5);
+    let listed = todo_list(&html, "<h3>Ask the authors to split ");
+    lists_the_first_of_each_topic(&report, &split, &listed, 3);
     assert!(html.contains(&format!(
         "<span class=\"tally\" data-all=\"{}\"",
         split.len()
@@ -2586,8 +2592,8 @@ fn a_base_first_in_its_cluster_is_explained_once() {
 fn the_glossary_states_the_targets_rules() {
     let (report, views) = views();
     let html = report::html(&report, &views).unwrap();
-    let glossary = &html[html.find("<details id=\"glossary\"").unwrap()..];
-    let glossary = &glossary[..glossary.find("</details>").unwrap()];
+    let glossary = &html[html.find("<dl id=\"glossary\"").unwrap()..];
+    let glossary = &glossary[..glossary.find("</dl>").unwrap()];
     // The careful files, low-risk types and never-batched type from
     // Candle's target config.
     assert!(glossary.contains("candle-core/src/backprop.rs"));
@@ -2713,8 +2719,10 @@ fn related_changes_outside_the_report_come_after_a_waiting_one_inside_it() {
     // waiting, though the lanes place every open one.
     assert_eq!(report.lanes[&Lane::Waiting].len(), 2);
     let html = report::html(&report, &views).unwrap();
-    assert!(html.contains("2 pull requests are open."));
-    assert!(html.contains(" 1 open pull request is waiting,"));
+    assert!(html.contains(
+        "<strong>2 open pull requests</strong>: 1 waiting for review, 1 waiting on their \
+         authors or other work."
+    ));
     // #3668's four bases relate to it in the same way. The ones the report
     // doesn't include come after the one it does, even though that one is
     // in the last lane.
@@ -3369,13 +3377,16 @@ fn the_merge_together_tab_lists_each_plan() {
     );
     let html = report::html(&report, &views).unwrap();
     let start = html
-        .find("<div class=\"plan entry\" data-plan=\"standard lane\">")
+        .find("<article class=\"plan\" id=\"plan-standard\" data-plan=\"standard lane\">")
         .unwrap();
-    let plan = &html[start..start + html[start..].find("</div>").unwrap()];
-    assert!(plan.contains("<h3>Standard lane: merge 5 of the top 12</h3>"));
-    assert!(plan.contains("; not merged with git"));
-    // The set is listed in merge order, each pull request linked.
-    let merge = &plan[plan.find("<ol class=\"merge\">").unwrap()..plan.find("</ol>").unwrap()];
+    let plan = &html[start..start + html[start..].find("</article>").unwrap()];
+    assert!(plan.contains(
+        "<h3>Standard lane</h3>\n<p class=\"verdict\"><b>5 of the first 12</b> can go \
+         together, by what is known of each pair, "
+    ));
+    // The set is listed in merge order, each pull request linked, and
+    // each can be merged alone.
+    let merge = &plan[plan.find("<ol class=\"suite\">").unwrap()..plan.find("</ol>").unwrap()];
     let at: Vec<usize> = [3082, 3724, 3526, 4113, 4082]
         .iter()
         .map(|n| {
@@ -3385,13 +3396,21 @@ fn the_merge_together_tab_lists_each_plan() {
         })
         .collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]));
-    assert!(plan.contains("; the same work as <a href=\"#pr-3724\">#3724</a></small>"));
+    assert!(plan.contains(&format!(
+        "git pull --no-ff --no-edit https://github.com/{} pull/3082/head\n",
+        report.repository
+    )));
+    assert!(plan.contains(" &#xb7; the same work as <a href=\"#pr-3724\">#3724</a></small>"));
     assert!(plan.contains(
-        "; conflicts with <a href=\"#pr-3724\">#3724</a> in <code>candle-nn/tests/ops.rs</code>"
+        " &#xb7; conflicts with <a href=\"#pr-3724\">#3724</a> in \
+         <code>candle-nn/tests/ops.rs</code>"
     ));
     assert!(html.contains("data-plan=\"topic model-abstraction/kv-cache\""));
-    assert!(html.contains("<h3>Topic model-abstraction/kv-cache: merge 3 of the top 5</h3>"));
-    assert!(html.contains("; a draft</small>"));
+    assert!(html.contains(
+        "<h3>Topic model-abstraction/kv-cache</h3>\n<p class=\"verdict\"><b>3 of the first \
+         5</b>"
+    ));
+    assert!(html.contains(" &#xb7; a draft</small>"));
     assert!(!html.contains("No merge plans"));
 }
 
@@ -3403,8 +3422,8 @@ fn a_built_lane_set_is_shown_with_its_plan() {
         .map(|lane| together::plan(&report, &relations, &Scope::Lane(lane, 12)))
         .to_vec();
     let plain = report::html(&report, &views_of(&report)).unwrap();
-    assert!(!plain.contains("<h4>Built</h4>"));
-    assert!(!plain.contains("built and tested too"));
+    assert!(!plain.contains("<p class=\"built\">"));
+    assert!(!plain.contains("also built and tested"));
     let step = |name: &str, passed: bool, seconds: u64, output: &str| fork::StepRun {
         name: name.into(),
         passed,
@@ -3449,9 +3468,9 @@ fn a_built_lane_set_is_shown_with_its_plan() {
     let plan_of = |report: &Report| {
         let html = report::html(report, &views_of(report)).unwrap();
         let start = html
-            .find("<div class=\"plan entry\" data-plan=\"standard lane\">")
+            .find("<article class=\"plan\" id=\"plan-standard\" data-plan=\"standard lane\">")
             .unwrap();
-        let end = start + html[start..].find("\n</div>\n").unwrap();
+        let end = start + html[start..].find("</article>").unwrap();
         (html[start..end].to_string(), html)
     };
     report.built = vec![picked.clone()];
@@ -3459,21 +3478,25 @@ fn a_built_lane_set_is_shown_with_its_plan() {
     assert!(html.is_ascii());
     // Only the lanes that were built are described as built.
     assert!(html.contains(" The set of the standard lane is also built and tested with the"));
+    assert!(plan.contains("<span class=\"pill ok\">builds, tests pass</span>"));
     assert!(plan.contains(
-        "<h4>Built</h4>\n<p>Branch <code>picks-standard</code>, with 2 of them merged: \
-         <a href=\"#pr-3082\">#3082</a>, <a href=\"#pr-3724\">#3724</a>.</p>"
+        "<p class=\"built\">Built and tested in a sandbox as the branch \
+         <code>picks-standard</code>, one merge commit per pull request, with 2 of them merged."
     ));
-    assert!(plan.contains("<h4>Left out after building</h4>"));
+    assert!(plan.contains("<h4>Left out after building <span class=\"count\">3</span></h4>"));
     assert!(plan.contains(
-        "; fails test on both runs when merged after the pull requests above it, though those \
-         pass; after 10 min, 2 lines of output shown</small><pre class=\"printed\">error: &lt;b&gt;no&lt;/b&gt;\n  \
-         &#x2192; here</pre></li>"
+        " &#xb7; fails test on both runs when merged after the ones above it, though those \
+         pass; after 10 min, 2 lines of output shown</small><details class=\"fold\"><summary>\
+         Output</summary><pre class=\"printed\">error: &lt;b&gt;no&lt;/b&gt;\n  &#x2192; \
+         here</pre></details></li>"
     ));
     assert!(
-        plan.contains("; stacked on <a href=\"#pr-3526\">#3526</a>, which was left out</small>")
+        plan.contains(
+            " &#xb7; stacked on <a href=\"#pr-3526\">#3526</a>, which was left out</small>"
+        )
     );
-    assert!(plan.contains("; its merge conflicts with the pull requests before it</small>"));
-    assert!(plan.contains("<p>It passes check in 95 s, test in 62 min.</p>"));
+    assert!(plan.contains(" &#xb7; its merge conflicts with the pull requests before it</small>"));
+    assert!(plan.contains(" It passes check in 95 s, test in 62 min.</p>"));
     // The revision fails too, and the build ran on a revision other than
     // the plan's.
     picked.built.left_out.clear();
@@ -3486,13 +3509,16 @@ fn a_built_lane_set_is_shown_with_its_plan() {
     picked.revision = "0123456789abcdef".into();
     report.built = vec![picked.clone()];
     let (plan, _) = plan_of(&report);
-    assert!(plan.contains(", built on 0123456789ab instead of the plan's revision, with 2"));
+    assert!(plan.contains(
+        "<code>picks-standard</code>, on 0123456789ab instead of the plan's revision, one"
+    ));
     assert!(!plan.contains("Left out after building"));
+    assert!(plan.contains("<span class=\"pill bad\">fails test</span>"));
     assert!(plan.contains(&format!(
-        "<p>The branch fails test, but {} (0123456789ab) itself already fails check, an \
+        " The branch fails test, but {} (0123456789ab) itself already fails check, an \
          earlier step, so the failure can&#39;t be traced to any merge and no pull request is left \
-         out for it; after 7 s, 1 line of output shown:</p>\n<pre class=\"printed\">it \
-         fails</pre>",
+         out for it; after 7 s, 1 line of output shown.</p>\n<details class=\"fold\"><summary>\
+         Output</summary><pre class=\"printed\">it fails</pre></details>",
         report.rev
     )));
     // The build stopped at its time limit, either while finding which
@@ -3503,9 +3529,10 @@ fn a_built_lane_set_is_shown_with_its_plan() {
     report.built = vec![picked.clone()];
     let (plan, _) = plan_of(&report);
     assert!(plan.contains(
-        "<p>The branch fails test; after 10 min, 2 lines of output shown:</p>\n\
-         <pre class=\"printed\">error: &lt;b&gt;no&lt;/b&gt;\n  &#x2192; here</pre>\n\
-         <p>The build hit its time limit before the failing merge was found.</p>"
+        " The branch fails test; after 10 min, 2 lines of output shown.</p>\n<details \
+         class=\"fold\"><summary>Output</summary><pre class=\"printed\">error: \
+         &lt;b&gt;no&lt;/b&gt;\n  &#x2192; here</pre></details>\n<p class=\"note\">The build hit \
+         its time limit before the failing merge was found.</p>"
     ));
     let text = report::built_text(&picked.built, &report);
     assert!(
@@ -3520,9 +3547,10 @@ fn a_built_lane_set_is_shown_with_its_plan() {
     report.built = vec![picked.clone()];
     let (plan, _) = plan_of(&report);
     assert!(plan.contains(
-        "with 2 of them merged: <a href=\"#pr-3082\">#3082</a>, <a href=\"#pr-3724\">#3724</a>.\
-         </p>\n<p>The build hit its time limit before the branch finished its steps.</p>"
+        "with 2 of them merged.</p>\n<p class=\"note\">The build hit its time limit before the \
+         branch finished its steps.</p>"
     ));
+    assert!(plan.contains("<span class=\"pill warn\">build stopped early</span>"));
     assert!(!plan.contains("It passes"));
     assert_eq!(
         report::built_text(&picked.built, &report),
@@ -3534,7 +3562,7 @@ fn a_built_lane_set_is_shown_with_its_plan() {
     fast.scope = "fast lane".into();
     report.built = vec![fast.clone()];
     let (plan, _) = plan_of(&report);
-    assert!(!plan.contains("<h4>Built</h4>"));
+    assert!(!plan.contains("<p class=\"built\">"));
     report.built = vec![picked.clone(), fast];
     let (_, html) = plan_of(&report);
     assert!(
@@ -3734,7 +3762,7 @@ fn the_page_uses_the_targets_own_kinds_of_end_point() {
     let (report, views) = built(&[]);
     let html = report::html(&report, &views).unwrap();
     for wording in [
-        "edit many <a href=\"#term-reach\">end points</a> (backends, examples or models); the",
+        "The end points (backends, examples and models) a pull request adds or edits",
         "The code's end points (backends, examples and models) by directory",
         "End points are the units that reach is counted in (backends, examples and models).",
     ] {
@@ -3817,7 +3845,7 @@ fn changes_on_another_branch_are_compared_only_with_changes_there() {
     assert_eq!(change.branch.as_deref(), Some("release"));
     assert_eq!(report.change(4079).unwrap().branch, None);
     let html = report::html(&report, &views).unwrap();
-    assert!(html.contains(
+    assert!(row(&html, 4082).contains(
         "merges into <code>release</code>, so it is compared with that branch instead of \
          <code>upstream/main</code>"
     ));
@@ -3964,25 +3992,24 @@ fn changes_not_ready_wait_in_their_own_lane_and_descriptions_declare_stacks() {
     assert_eq!(fields(line)[at("waiting")], "awaiting-author");
 
     let html = report::html(&report, &views).unwrap();
-    assert!(html.contains("<section id=\"lane-waiting\" class=\"lane\">"));
+    let data = rows_data(&html);
+    assert_eq!(
+        data["purpose"]["waiting"],
+        "Not ready: waiting on the author, another pull request or a decision."
+    );
     assert!(html.contains(
         " A draft, or one labeled awaiting-author or WIP isn&#39;t ready for review, so it goes \
          to the waiting lane regardless of risk."
     ));
-    assert!(html.contains(" 2 open pull requests are waiting, and the lanes below hold the rest."));
-    assert!(
-        html.contains("Three queues, each reviewed from the top, plus a separate waiting lane.")
-    );
-    assert!(html.contains("open. Each one ready for review is in one of three"));
-    assert!(row(&html, 3458).contains("<span class=\"tag\">awaiting-author</span>"));
+    assert!(html.contains(", 2 waiting on their authors or other work.</p>"));
+    assert!(html.contains("; and waiting, for work that isn&#39;t ready."));
     assert!(row(&html, 3458).contains("in the waiting lane: awaiting-author"));
     assert!(row(&html, 3768).contains("in the waiting lane: draft; a draft"));
     assert!(
         html.contains("on a line starting with &quot;depends on&quot; with its checkbox unticked")
     );
-    // No "review next" list for the waiting lane.
-    let todo = part(&html, "<h4>Review next</h4>");
-    assert!(!todo.contains("Waiting lane"));
+    // The overview lists no first reviews for the waiting lane.
+    assert!(!html.contains("<a href=\"#lane-waiting\">Waiting lane</a>"));
     assert_eq!(views.lanes[&Lane::Waiting], 2);
     assert_eq!(views.prs[&3458].waiting, ["awaiting-author"]);
 
@@ -4007,9 +4034,7 @@ fn changes_not_ready_wait_in_their_own_lane_and_descriptions_declare_stacks() {
             reasons: vec!["awaiting-author".into()]
         })
     );
-    assert!(html.contains(
-        "anything it is stacked on. Pull requests in the waiting lane are not considered."
-    ));
+    assert!(html.contains(" Pull requests in the waiting lane are not considered."));
     let json = report.json().unwrap();
     assert!(json.contains("\"waiting\": [\n        \"awaiting-author\"\n      ]"));
 
@@ -4051,7 +4076,7 @@ fn changes_not_ready_wait_in_their_own_lane_and_descriptions_declare_stacks() {
     assert!(!quiet.lanes.contains_key(&Lane::Waiting));
     assert_eq!(quiet_views.lanes[&Lane::Waiting], 0);
     let html = report::html(&quiet, &quiet_views).unwrap();
-    assert!(html.contains("<section id=\"lane-waiting\" class=\"lane\">"));
+    assert!(rows_data(&html)["purpose"].get("waiting").is_some());
 }
 
 #[test]
@@ -4139,14 +4164,13 @@ fn every_format_shows_a_fix_and_what_its_description_says() {
     let html = report::html(&report, &views).unwrap();
     // The row of #3526 shows what it fixes, how far it reaches, and what its
     // description says, and its place gives the fix as the reason.
-    let row = html
-        .split("<tr id=\"pr-3526\"")
-        .nth(1)
-        .and_then(|rest| rest.split("</tr>").next())
-        .unwrap();
+    let all: Vec<String> = rows(&html).into_values().collect();
+    let all = all.join("\n");
+    let row = row(&html, 3526);
+    assert!(row.starts_with("Fixes wrong results - "), "{row}");
     assert!(row.contains(
-        "<small>Fixes wrong results. Its blast radius is 82 end points. The description \
-         mentions a benchmark and says tests were run or added.</small>"
+        "<dt>Fix</dt><dd>Fixes wrong results.</dd><dt>Claims</dt><dd>The description mentions \
+         a benchmark and says tests were run or added.</dd>"
     ));
     assert!(row.contains(", x 8 for wrong results x (1 + 82 end points)"));
     assert!(row.contains(
@@ -4155,13 +4179,14 @@ fn every_format_shows_a_fix_and_what_its_description_says() {
     // A change that isn't a fix shows only its claims.
     // A change that isn't a fix shows only what its description says, and
     // a fix whose title gives no severity shows where its severity came from.
-    assert!(html.contains(
-        "<small>The description says &quot;3.5x faster&quot;, &quot;9 -&gt; 32 tok/s&quot; and \
-         &quot;from ~9 tok/s to ~32 tok/s&quot; and mentions M1; no benchmark.</small>"
+    assert!(all.contains(
+        "<dt>Claims</dt><dd>The description says &quot;3.5x faster&quot;, &quot;9 -&gt; 32 \
+         tok/s&quot; and &quot;from ~9 tok/s to ~32 tok/s&quot; and mentions M1; no \
+         benchmark.</dd>"
     ));
-    assert!(html.contains(
-        "<small>Fixes error handling, according to its description. Its blast radius is 0 end \
-         points. The description mentions A6000; no benchmark.</small>"
+    assert!(all.contains(
+        "<dt>Fix</dt><dd>Fixes error handling, according to its description.</dd><dt>Claims\
+         </dt><dd>The description mentions A6000; no benchmark.</dd>"
     ));
     assert!(html.contains("<dt id=\"term-fixes\">Fixes and severity</dt>"));
     assert!(html.contains("<dt id=\"term-claims\">What the description says</dt>"));

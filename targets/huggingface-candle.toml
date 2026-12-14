@@ -17,6 +17,10 @@ name = "candle"
 # as a release line, is compared with that branch; one that targets another
 # open pull request's branch merges where that one does.
 branch = "main"
+# The first line of the report page: what the project is and who can open
+# pull requests, each a sentence.
+about = "Candle, Hugging Face's minimalist machine learning framework for Rust."
+contributors = "Anyone can open a pull request."
 
 # The GitHub project board the daily run keeps in step with the open pull
 # requests (`sync-project`), with the secret PROJECT_TOKEN. A target without

@@ -156,29 +156,37 @@ impl Views {
         }
     }
 
-    /// The views as JSON to embed in the page's script: ASCII only, with
-    /// no `<`, `>` or `&` that could end the script early.
+    /// The views as JSON to embed in the page's script: see
+    /// [`script_json`].
     pub fn script_json(&self) -> Result<String> {
-        let json = serde_json::to_string(self)?;
-        let mut out = String::with_capacity(json.len());
-        // Outside strings, JSON has none of these characters, and inside
-        // strings an escape means the same thing.
-        for c in json.chars() {
-            match c {
-                '<' | '>' | '&' => {
-                    let _ = write!(out, "\\u{:04x}", c as u32);
-                }
-                c if c.is_ascii() && c != '\x7f' => out.push(c),
-                c => {
-                    let mut units = [0u16; 2];
-                    for unit in c.encode_utf16(&mut units) {
-                        let _ = write!(out, "\\u{unit:04x}");
-                    }
+        script_json(self)
+    }
+}
+
+/// `value` as JSON to embed in a page's script: ASCII only, with no `</`
+/// that could end the script early and no `<!` that could start a comment
+/// in it. Other markup characters are left as they are, since the page's
+/// script data keeps details' markup, and escaping each `<` would make it
+/// a third larger.
+pub fn script_json(value: &impl Serialize) -> Result<String> {
+    let json = serde_json::to_string(value)?;
+    let mut out = String::with_capacity(json.len());
+    // Outside strings, JSON has none of these characters, and inside
+    // strings an escape means the same thing.
+    let mut chars = json.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '<' if matches!(chars.peek(), Some('/' | '!')) => out.push_str("\\u003c"),
+            c if c.is_ascii() && c != '\x7f' => out.push(c),
+            c => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    let _ = write!(out, "\\u{unit:04x}");
                 }
             }
         }
-        Ok(out)
     }
+    Ok(out)
 }
 
 /// A PR as the views show it.
@@ -1508,6 +1516,7 @@ mod tests {
             rank_weights: Default::default(),
             together: Vec::new(),
             built: Vec::new(),
+            about: Default::default(),
             lanes,
             warnings: Vec::new(),
             one_review: 400.0,
@@ -1982,7 +1991,7 @@ mod tests {
     #[test]
     fn script_json_cannot_end_the_script() {
         let mut changes = vec![change(1, 0, 0, Tier::Low)];
-        changes[0].title = "</script><b>&amp; caf\u{e9}".into();
+        changes[0].title = "</script><!-- <b>&amp; caf\u{e9}</SCRIPT".into();
         let report = report(changes, Vec::new(), Vec::new());
         let views = Views {
             prs: report
@@ -2004,9 +2013,12 @@ mod tests {
         };
         let json = views.script_json().unwrap();
         assert!(json.is_ascii());
-        assert!(!json.contains(['<', '>', '&']));
+        assert!(!json.contains("</") && !json.contains("<!"));
         let back: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(back["prs"]["1"]["title"], "</script><b>&amp; caf\u{e9}");
+        assert_eq!(
+            back["prs"]["1"]["title"],
+            "</script><!-- <b>&amp; caf\u{e9}</SCRIPT"
+        );
     }
 
     #[test]

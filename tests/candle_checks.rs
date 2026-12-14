@@ -257,11 +257,22 @@ fn the_size_check_counts_only_a_stack_heads_own_commits() {
     assert_eq!((*effective, *one_review), (1491.25, 400.0));
 }
 
-/// A change's row in the HTML.
-fn row(html: &str, number: u64) -> &str {
-    let start = html.find(&format!("<tr id=\"pr-{number}\" ")).unwrap();
-    let end = start + html[start..].find("</tr>").unwrap();
-    &html[start..end]
+/// A change's row in the review order, as the page's script draws it: its
+/// line of why it is where it is, and its details.
+fn row(html: &str, number: u64) -> String {
+    let start = html
+        .find("<script type=\"application/json\" id=\"rows-data\">")
+        .expect("no rows");
+    let json = &html[start..];
+    let json = &json[json.find('>').unwrap() + 1..json.find("</script>").unwrap()];
+    let rows: serde_json::Value = serde_json::from_str(json).unwrap();
+    let row = &rows["rows"][number.to_string()];
+    let why: Vec<&str> = (row["why"].as_array())
+        .unwrap_or_else(|| panic!("no row for #{number}"))
+        .iter()
+        .filter_map(|part| part.as_str())
+        .collect();
+    format!("{}\n{}", why.join(" - "), row["detail"].as_str().unwrap())
 }
 
 #[test]
