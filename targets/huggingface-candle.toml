@@ -1,0 +1,637 @@
+# Target config for huggingface/candle. Validate it with:
+#
+#   cargo run -- check-config targets/huggingface-candle.toml \
+#       --repo ../candle --rev origin/main
+#
+# Patterns are globs relative to the repository root, matched against files
+# and directories. `*` stays inside one directory; `**` crosses directories.
+# A pattern that matches a directory covers everything inside it, so
+# `candle-transformers/src/models/*` covers the files of `models/whisper/`.
+# Every pattern must match something at the checked revision.
+
+[repository]
+owner = "huggingface"
+name = "candle"
+# The branch that `--rev` points at and most pull requests merge into
+# ("main" if not given). A pull request that targets another branch, such
+# as a release line, is compared with that branch; one that targets another
+# open pull request's branch merges where that one does.
+branch = "main"
+
+# The GitHub project board the daily run keeps in step with the open pull
+# requests (`sync-project`), with the secret PROJECT_TOKEN. A target without
+# one has no board.
+[board]
+url = "https://github.com/users/DrJesseGlass/projects/2"
+
+# End points: the units reach and blast radius are counted in. Each path a
+# pattern matches (a file or a directory) is one end point, and anything
+# inside a matched directory belongs to it.
+
+[endpoints.models]
+paths = ["candle-transformers/src/models/*"]
+# Registration and a shared helper, not models. The `*` keeps the helper
+# excluded if it becomes a directory (with_tracing/mod.rs).
+exclude = [
+  "candle-transformers/src/models/mod.rs",
+  "candle-transformers/src/models/with_tracing*",
+]
+
+[endpoints.examples]
+paths = ["candle-examples/examples/*"]
+
+# Every device backend lives in its own `*_backend` directory, so a new one
+# is a new end point (see `types.backend`).
+[endpoints.backends]
+paths = ["candle-core/src/*_backend"]
+
+# Types. A change can have several. Each type is a list of
+# rules, [[types.<name>]], and applies when any of them matches; a rule
+# matches when every condition it sets holds:
+#
+#   adds = "<kind>"     the change adds an end point of that kind: one the
+#                       base tree lacks. Its other changed files are
+#                       reported as also changed, except `allow_edits`.
+#   match = "any"       at least one changed file matches `paths`
+#   match = "all"       every changed file matches `paths` or `allow_edits`
+#   files = "new"       the files matching `paths` are at new paths (added,
+#                       renamed or copied)
+#   files = "existing"  the files matching `paths` already exist (modified,
+#                       deleted or a type change)
+#   title = '<regex>'   the title matches this regular expression
+#
+# Rules see paths and titles only. The machines a change is specific to
+# come from its diff (see [machines] below).
+
+[[types.model-add]]
+adds = "models"
+# Registering the model is part of adding it.
+allow_edits = ["candle-transformers/src/models/mod.rs"]
+
+[[types.model-change]]
+match = "all"
+files = "existing"
+paths = ["candle-transformers/src/models/**", "candle-examples/examples/**"]
+
+[[types.backend]]
+adds = "backends"
+
+# Kernels and the backend code that dispatches to them, on any device.
+[[types.op-kernel]]
+match = "any"
+paths = [
+  "candle-core/src/op.rs",
+  "candle-core/src/cpu/**",
+  "candle-core/src/*_backend/**",
+  "candle-core/src/quantized/**",
+  "candle-kernels/**",
+  "candle-metal-kernels/**",
+  "candle-flash-attn*/**",
+  "candle-nn/src/ops.rs",
+  "candle-nn/src/attention/cpu_flash/**",
+]
+
+# CPU kernels, with a title that claims a speedup or names an optimization.
+# Bodies are not read: they quote benchmark numbers in PRs of every type.
+[[types.cpu-perf]]
+match = "any"
+paths = [
+  "candle-core/src/op.rs",
+  "candle-core/src/cpu/**",
+  "candle-core/src/cpu_backend/**",
+  "candle-core/src/quantized/**",
+  "candle-nn/src/ops.rs",
+  "candle-nn/src/attention/cpu_flash/**",
+]
+# Claims: "1.9x", "faster", "tok/s", or a measurement arrow ("1.7GB ->
+# 0.6GB"). A bare percentage or size is not one ("100% sparse").
+title = '(?i:optimi[sz]|faster|speed-?up|tok/s)|\d(\.\d+)?x\b|\d[\w/]*\s*->\s*~?\d'
+
+[[types.autograd-training]]
+match = "any"
+paths = [
+  "candle-core/src/backprop.rs",
+  "candle-nn/src/optim.rs",
+  "candle-nn/src/var_map.rs",
+]
+
+# Backward passes for fused ops go in shared files such as
+# candle-nn/src/ops.rs, where paths can't see them; the title says so.
+# "backward pass", "backward kernels", "backward for", or "backward" last;
+# not "backward compatibility".
+[[types.autograd-training]]
+title = '(?i)\bbackward(\s+(pass|kernel|for|of)|$)'
+
+[[types.onnx]]
+match = "any"
+paths = ["candle-onnx/**"]
+
+[[types.datasets]]
+match = "all"
+paths = ["candle-datasets/**"]
+
+[[types.infra]]
+match = "all"
+paths = [".github/**", "**/Cargo.toml"]
+
+# A dependency bump, with whatever code changes it needs.
+[[types.infra]]
+match = "any"
+paths = ["**/Cargo.toml"]
+title = '(?i)^bump\b|\(deps\)'
+
+[[types.docs]]
+match = "all"
+paths = ["candle-book/**", "**/*.md"]
+
+# Topics: tags people follow, which the report counts first and
+# filters every tab by. Types drive risk and lanes; topics only choose what
+# is shown, so an item can have many. Issues have topics too, and a change
+# also has the topics of the open issues it fixes. Each topic is a list of
+# rules, [[topics.<name>]], and applies when any of them matches; a rule
+# matches when every condition it sets holds:
+#
+#   kind = "change"     only changes (or "issue": only issues)
+#   types = [...]       a change has one of these types
+#   machines = [...]    a change is specific to one of these machines
+#   paths = [...]       a change changes a file matching one of these
+#   title = '<regex>'   the title matches
+#   title_not = '...'   the title doesn't match
+#   body = '<regex>'    the body, the item's description, matches
+#   labels = [...]      the item has one of these labels
+#   authors = [...]     the item's author is one of these logins
+#   mentions = "<kind>" the title names an end point of that kind by the
+#                       last part of its path: "Qwen3 VL", "qwen3-vl" and
+#                       "qwen3_vl" all name models/qwen3_vl, and
+#                       "whisper-large-v3" names models/whisper
+#   mentions_not = [...] end points `mentions` ignores because their names
+#                       are ordinary words
+#
+# A subtopic is part of a topic, named for it: [[topics."<topic>/<name>"]].
+# An item with a subtopic has its topic too, so choosing the topic shows
+# its subtopics' work.
+#
+# Candle labels almost nothing, so these read types, paths and titles.
+# Titles carry intent that paths can't: a fix, a speedup, a refactor.
+
+[[topics.add-model]]
+types = ["model-add"]
+
+# A request for a model: "Qwen3.5 Support", "Model support: wav2vec2". Not
+# support for a backend, an op or a dtype.
+[[topics.add-model]]
+kind = "issue"
+title = '(?i)model support|support request|wishlist|^add(ing)? support for|\bsupport\s*[?!]*$|^support\b.*\bmodel$'
+title_not = '(?i)onnx|metal|cuda|vulkan|webgpu|wgpu|rocm|nvidia|amd|gpu|kernel|tensor|\bop(s|erator)?\b|backend|linking|pyo3|\bb?f16\b|head dim|memory|\bi32\b|type|quanti|sm_\d+|huge pages|inversion'
+
+[[topics.model-bug]]
+kind = "change"
+types = ["model-change"]
+title = '(?i)\b(fix(es|ed|ing)?|bugs?|wrong|incorrect(ly)?|broken|break(s|ing)?|nan|panic(s|king)?|crash(es)?|errors?|fail(s|ing|ure)?|mismatch|regression|degrades?|doesn.t|does not|cannot|can.t|no way|not work|corrupt\w*)\b'
+
+# Based is a model, but "Red Hat based" and "based on" are the word.
+[[topics.model-bug]]
+mentions = "models"
+mentions_not = ["based"]
+title = '(?i)\b(fix(es|ed|ing)?|bugs?|wrong|incorrect(ly)?|broken|break(s|ing)?|nan|panic(s|king)?|crash(es)?|errors?|fail(s|ing|ure)?|mismatch|regression|degrades?|doesn.t|does not|cannot|can.t|no way|not work|corrupt\w*)\b'
+
+# An issue about a model ("qwen3: causal_mask builds data for one batch
+# element ...") reports a problem with it, unless it asks for support.
+[[topics.model-bug]]
+kind = "issue"
+mentions = "models"
+mentions_not = ["based"]
+title_not = '(?i)\bsupport(s|ed)?\b'
+
+# What models share: loading, generation and sampling, KV caches, MoE.
+[[topics.model-abstraction]]
+title = '(?i)auto.?model|pretrained|\bpipelines?\b|generation|sampling|logits|top-?[pk]\b|min.?p\b|var.?builder|rotary|chat.?template|tokeni[sz]er|\bmoe\b|kv.?cache'
+
+[[topics.model-abstraction]]
+paths = [
+  "candle-transformers/src/generation",
+  "candle-transformers/src/pipelines",
+  "candle-transformers/src/utils.rs",
+  "candle-transformers/src/fused_moe.rs",
+  "candle-transformers/src/quantized_nn.rs",
+  "candle-transformers/src/quantized_var_builder.rs",
+  "candle-nn/src/kv_cache.rs",
+  "candle-nn/src/var_builder.rs",
+  "candle-nn/src/rotary_emb.rs",
+  "candle-nn/src/sampling.rs",
+  "candle-nn/src/moe*",
+]
+
+# KV caches: growing, truncating, quantizing and paging them, and the
+# models' own. By title: backends and new dtypes touch kv_cache.rs too.
+[[topics."model-abstraction/kv-cache"]]
+title = '(?i)kv.?cache|paged.?attention|prefix.?cach|cache append'
+
+# Speculative decoding: the target model checks a draft model's tokens in
+# one pass, which needs a cache that rolls back and fast small batches.
+# Titles rarely say so, but descriptions do.
+[[topics."model-abstraction/speculative-decoding"]]
+title = '(?i)speculative|draft model'
+
+[[topics."model-abstraction/speculative-decoding"]]
+body = '(?i)speculative[ -]decod'
+
+# Rotary position embeddings, which many models build again. By title:
+# every new backend touches rotary_emb.rs for its kernel.
+[[topics."model-abstraction/rope"]]
+title = '(?i)\brope\b|rotary'
+
+[[topics.nn-layers]]
+paths = [
+  "candle-nn/src/activation.rs",
+  "candle-nn/src/linear.rs",
+  "candle-nn/src/embedding.rs",
+  "candle-nn/src/rnn.rs",
+  "candle-nn/src/sequential.rs",
+  "candle-nn/src/*_norm.rs",
+  "candle-nn/src/conv.rs",
+  "candle-nn/src/encoding.rs",
+  "candle-nn/src/func.rs",
+  "candle-nn/src/init.rs",
+  "candle-nn/src/attention",
+]
+
+[[topics.nn-layers]]
+title = '(?i)\b(activation|layers?|linear|embedding|gru|lstm|rnn|sequential|layer.?norm|rms.?norm|batch.?norm|group.?norm|attention|glu|tanh|gelu|silu|relu)\b'
+
+# Gradients, backward passes, optimizers, losses and training data.
+[[topics.core-training]]
+types = ["autograd-training", "datasets"]
+
+[[topics.core-training]]
+title = '(?i)backward|backprop|gradients?|\bgrads?\b|autograd|optimizers?\b|\b(adam\w*|sgd)\b|\bloss(es)?\b|training|lr.?schedul|cross.?entropy|\bnll\b'
+
+[[topics.core-training]]
+paths = [
+  "candle-core/src/backprop.rs",
+  "candle-core/src/variable.rs",
+  "candle-nn/src/loss.rs",
+  "candle-nn/src/optim.rs",
+  "candle-nn/src/var_map.rs",
+]
+
+# Gradients that are wrong or missing: dropped, overwritten, scaled wrong,
+# or severed by an op without a backward pass. Adding the backward pass an
+# op lacks is a fix; a new op with its own isn't.
+[[topics."core-training/gradients"]]
+title = '(?i)\b(fix\w*|wrong|incorrect\w*|drop\w*|sever\w*|missing|overwrit\w*)\b.*\b(gradients?|backward|autograd|backprop)\b|\b(gradients?|backward|autograd|backprop)\b.*\b(fix\w*|wrong|incorrect\w*|drop\w*|sever\w*|missing|overwrit\w*|scaling|issue)\b|\badd(s|ing)? (the |a )?backward pass(es)? (to|for)\b'
+
+# Floating-point accuracy: NaN and infinities, precision f16 and bf16 lose,
+# accumulating and keeping tables in f32, rounding, numerically stable
+# forms, and the divergence and zero losses they cause.
+[[topics.numerics]]
+title = '(?i)\bnans?\b|\binf\b|numerical(ly)?|\bin f32\b|\bf32 (rope )?tables?\b|f32.internal|round(ing|s)? to nearest|\bulp\b|mantissa|log1p|expm1|subnormal|denormal|cancellation|divergen\w*|word.salad|zero loss'
+
+# Precision lost, not mixed precision or support for a dtype.
+[[topics.numerics]]
+title = '(?i)\bprecision\b'
+title_not = '(?i)mixed.precision|\bsupport'
+
+# The tensor and its ops, on the CPU: what most untyped changes are.
+[[topics.tensor-ops]]
+paths = [
+  "candle-core/src/tensor*.rs",
+  "candle-core/src/shape.rs",
+  "candle-core/src/layout.rs",
+  "candle-core/src/strided_index.rs",
+  "candle-core/src/indexer.rs",
+  "candle-core/src/op.rs",
+  "candle-core/src/conv.rs",
+  "candle-core/src/sort.rs",
+  "candle-core/src/cpu",
+  "candle-core/src/cpu_backend",
+  "candle-nn/src/ops.rs",
+]
+
+[[topics.tensor-ops]]
+title = '(?i)\b(tensors?|matmul|gemm|conv\w*|argsort|sort\w*|softmax|upsample\w*|pool(ing)?|flip|index(ing|er)?|slic(e|es|ing)|gather|scatter|concat|reduc\w*|cumsum|broadcast\w*|reshape|transpose|narrow|squeeze|log_sum_exp|where_?cond|masked_fill|contiguous|strided|dtypes?|ops?)\b'
+
+[[topics.onnx]]
+types = ["onnx"]
+
+[[topics.onnx]]
+title = '(?i)onnx'
+
+# Speed and memory on any machine; `cpu-perf` is the CPU kernels' type.
+[[topics.performance]]
+types = ["cpu-perf"]
+
+[[topics.performance]]
+title = '(?i)\b(faster|speed-?ups?|slow(s|er|ly|down)?|perf(ormance)?|optimi[sz](e|ed|es|ation|ations|ing)|latency|throughput|tok/s|bench(mark)?(s|ing)?|launch(es)?|allocation-free|zero-copy|simd|neon|avx\w*|vectori[sz]\w*|fused|fusion|repack\w*|memory usage|mmap|lazy)\b|\d(\.\d+)?x\b'
+
+[[topics.gpu-backends]]
+types = ["backend"]
+
+[[topics.gpu-backends]]
+machines = ["cuda", "metal", "rocm", "wgpu"]
+
+[[topics.gpu-backends]]
+title = '(?i)\b(cuda|metal|vulkan|webgpu|wgpu|rocm|hip|gpus?|mps|cudnn|nccl|flash.?attn|cublas|ptx|nvcc|nvidia|mtl\w*)\b'
+
+# By title: nearly every op change also touches candle-core/src/quantized.
+[[topics.quantization]]
+title = '(?i)quanti[sz]|\bquants?\b|gguf|ggml|\bq[2-8](_?[k0-9])?\b|qmatmul|qtensor|mmvq|dequant|ternary|turboquant|\bint[48]\b|\bf(p)?8|f8e4m3|\bk-?quants?\b|\bbitnet\b|imatrix'
+
+[[topics.quantization]]
+paths = [
+  "candle-transformers/src/quantized_nn.rs",
+  "candle-transformers/src/quantized_var_builder.rs",
+]
+
+# Reading and writing weights: safetensors, GGUF, pickle, npy.
+[[topics.weight-formats]]
+title = '(?i)pickle|safetensors?|checkpoints?|\bpth\b|\bnpy\b|\bnpz\b|gguf|ggml|\bloader\b|mmap'
+
+[[topics.weight-formats]]
+paths = [
+  "candle-core/src/pickle.rs",
+  "candle-core/src/safetensors.rs",
+  "candle-core/src/npy.rs",
+  "candle-core/src/quantized/gguf_file.rs",
+  "candle-core/src/quantized/ggml_file.rs",
+]
+
+# Panics, overflow, unsound APIs, untrusted input.
+[[topics.robustness]]
+title = '(?i)\b(panic(s|king|ing)?|overflow(s|ing)?|underflow|unsound|dos|untrusted|cwe-\d+|out.of.bounds|bounds?|validat(e|es|ion|ing)|reject(s)?|deadlock(s|ing)?|divide.by.zero|alignment|unaligned|infinite recursion|unbounded|crafted|silently|safety|ub|undefined behaviou?r|oom)\b'
+
+# How the code is organized: refactors, moves, renames.
+[[topics.code-structure]]
+title = '(?i)\b(refactor(s|ed|ing)?|extract(s|ed)?|reorgani[sz]\w*|restructur\w*|unif(y|ied|ies)|simplif(y|ies)|mov(e|es|ed|ing)|renam(e|es|ed|ing)|clean.?up|dedup\w*|consolidat\w*|helper crate)\b|^style\b'
+title_not = '(?i)\(deps\)|^bump\b'
+
+[[topics.wasm]]
+machines = ["wasm32"]
+
+[[topics.wasm]]
+title = '(?i)wasm|webassembly'
+
+[[topics.docs]]
+types = ["docs"]
+
+[[topics.docs]]
+title = '(?i)\b(docs?|documentation|typos?|readme|mdbook|book|doc.?comments?)\b'
+
+[[topics.build-and-ci]]
+types = ["infra"]
+title_not = '(?i)^bump\b|\(deps\)'
+
+[[topics.build-and-ci]]
+title = '(?i)\bci\b|workflows?|github actions|\brelease\b|\bbuilds?\b|linking|clippy|msrv|compil(e|es|ing|ation)'
+
+[[topics.dependencies]]
+authors = ["dependabot"]
+
+[[topics.dependencies]]
+labels = ["dependencies"]
+
+[[topics.dependencies]]
+title = '(?i)^bump\b|\(deps\)|\bdeps\b|dependenc(y|ies)'
+
+# Machines: what a change's code is specific to. A change is specific to a
+# machine when it changes a file under `paths`, or a Rust file whose added
+# or removed lines name one of `cfg` (outside `not(...)`) and no other
+# machine's: a file naming several selects between them, as device
+# selection and SIMD dispatch do, and is for all of them. Shown beside the
+# types, e.g. "cpu-perf, op-kernel [aarch64]".
+#
+# `mkl` and `accelerate` are not machines: they pick a BLAS, and every
+# example names both.
+
+[machines.aarch64]
+cfg = [
+  'target_arch = "aarch64"',
+  'target_arch = "arm"',
+  'target_feature = "neon"',
+  'target_feature = "dotprod"',
+  'target_feature = "i8mm"',
+  'target_feature = "fp16"',
+  'target_feature = "sve*"',
+]
+paths = ["candle-core/src/cpu/neon.rs", "candle-core/src/quantized/neon.rs"]
+
+[machines.x86_64]
+cfg = [
+  'target_arch = "x86_64"',
+  'target_arch = "x86"',
+  'target_feature = "avx*"',
+  'target_feature = "sse*"',
+  'target_feature = "f16c"',
+  'target_feature = "fma"',
+]
+paths = [
+  "candle-core/src/cpu/avx.rs",
+  "candle-core/src/quantized/avx.rs",
+  "candle-core/src/quantized/repack_x86.rs",
+]
+
+[machines.wasm32]
+cfg = [
+  'target_arch = "wasm32"',
+  'target_family = "wasm"',
+  'target_feature = "simd128"',
+  'target_feature = "relaxed-simd"',
+]
+paths = [
+  "candle-core/src/cpu/simd128.rs",
+  "candle-core/src/quantized/simd128.rs",
+  "candle-wasm-examples",
+  "candle-wasm-tests",
+]
+
+[machines.cuda]
+cfg = ['feature = "cuda"', 'feature = "cudnn"', 'feature = "nccl"']
+paths = [
+  "candle-core/src/cuda_backend",
+  "candle-core/src/quantized/cuda.rs",
+  "candle-kernels",
+  "candle-flash-attn",
+  "candle-flash-attn-v3",
+]
+
+[machines.metal]
+cfg = ['feature = "metal"']
+paths = [
+  "candle-core/src/metal_backend",
+  "candle-core/src/quantized/metal.rs",
+  "candle-core/src/quantized/metal",
+  "candle-metal-kernels",
+]
+
+# Backends the revision doesn't have, by cfg alone (there is no path to
+# give). Defining them also lets device selection between, say, CUDA and
+# ROCm read as naming several machines.
+
+[machines.rocm]
+cfg = ['feature = "rocm"', 'feature = "miopen"']
+
+[machines.wgpu]
+cfg = ['feature = "wgpu*"']
+
+# Effective size: lines changed, each weighted by the class of its file. A
+# file in no class is source and weighs 1; a file in several takes the
+# lowest weight. The weights are first guesses, to be calibrated against
+# review history.
+[size]
+# Effective lines a reviewer reads in an hour, for the estimated review
+# time. Also a first guess.
+lines_per_hour = 400
+# Effective lines one review covers: a change with more is too
+# large for one review. Reviewers find fewer defects past 200 to 400 lines
+# at a time (SmartBear's study of code review at Cisco).
+one_review = 400
+
+# Any change to a file here counts as having tests, for risk.
+[size.tests]
+weight = 0.25
+paths = ["**/tests", "**/benches"]
+
+[size.examples]
+weight = 0.5
+paths = ["candle-examples", "candle-wasm-examples"]
+
+[size.docs]
+weight = 0.25
+paths = ["**/*.md", "candle-book"]
+
+# Kernels vendored from flash-attention, and the Python stubs stub.py
+# generates.
+[size.generated]
+weight = 0
+paths = [
+  "candle-flash-attn/kernels",
+  "candle-flash-attn-v3/hkernel",
+  "candle-pyo3/py_src/**/*.pyi",
+]
+
+# Risk tier. A change is high risk when it changes a careful
+# file or edits at least `wide` of a kind's end points (and at least three),
+# lowered to medium when it has tests and at most `small` effective lines of
+# shared source. It is low risk when it only adds end points, has only
+# `low_types` and at most `small` lines of shared source (a dependency bump
+# may need code changes), or edits at most one end point and no shared
+# source; otherwise medium. Shared source is source in no end point, in an end
+# point of a `depended_on` kind, or in a careful file.
+#
+# Careful files are autograd core, device dispatch, and each backend's
+# device, where its buffers are allocated. A backend's mod.rs, where its
+# ops are, is not: too many pull requests change one.
+[risk]
+careful = [
+  "candle-core/src/backprop.rs",
+  "candle-core/src/variable.rs",
+  "candle-core/src/backend.rs",
+  "candle-core/src/device.rs",
+  "candle-core/src/storage.rs",
+  "candle-core/src/*_backend/device.rs",
+]
+wide = 0.1
+small = 50
+low_types = ["infra", "docs"]
+# Every model runs on a backend.
+depended_on = ["backends"]
+
+# Review lanes. High risk goes to the careful lane and low risk
+# to the fast lane, which is reviewed in batches; the rest is the standard
+# lane. A performance change is never batched, since it needs measurements
+# of its own, so a low-risk one goes to the standard lane.
+[lanes]
+unbatched = ["cpu-perf"]
+
+# The order within a lane: pull requests go by a score,
+# (1 + votes)^votes x (1 + conflicts)^conflicts x (1 + replaced)^replaced
+# / hours^hours, with these as the exponents; 0 leaves a factor out.
+# Votes are thumbs-up, the pull request's own and those of the issues it
+# fixes. Conflicts are the open pull requests it conflicts with, found by
+# merging each onto the revision with git merge-tree: merging it first
+# settles what they share. Replaced are the copies of repeated code it
+# replaces with a shared version, which leaves less code to keep in step.
+# Hours are its estimated review time. Votes are squared: with an exponent
+# of 1, a vote only doubles a score.
+[rank]
+votes = 2
+conflicts = 1
+replaced = 1
+hours = 1
+
+# Repeated code: items in different files that are near-copies,
+# which one shared version could replace. Two items are copies when they
+# share at least `similarity` of their sequences of 8 tokens, with the
+# names of variables and fields, and literals, replaced; keywords, type
+# names and the names of what they call are kept. Items shorter than
+# `min_tokens` are similar by chance. Tests and examples are written to
+# stand alone, and docs and generated code aren't the library's.
+[repeats]
+skip = ["tests", "examples", "docs", "generated"]
+similarity = 0.6
+min_tokens = 40
+
+# The fork: a branch of the revision with the set of open pull
+# requests the report chooses merged in, which must pass what Candle's CI
+# (.github/workflows/rust-ci.yml) runs on Linux: its format, the workspace
+# checked with all its targets, clippy's lints, its tests, then its doc
+# tests. A pull request whose merge makes one of them fail is left out
+# (`together --branch --build`). Each run keeps what the last one built and
+# resolves dependencies afresh, as CI does, since Candle keeps no
+# Cargo.lock. A failed step's output is quoted from its first error or test
+# failure, because cargo may print warnings after them that would push the
+# error out of the last lines.
+[fork]
+keep = ["/target"]
+
+# With --sandbox, for pull requests whose code isn't trusted, each
+# commit's steps run in a fresh container of the latest stable Rust, with
+# rustfmt, clippy and lld added, starting with what the steps fetched and
+# built on the revision: cargo's home and its target, in /cache. As in
+# Candle's CI, nothing is built incrementally and the tests link with lld;
+# and with no debug info, the build fits a runner's disk. The steps keep
+# the network, as candle-datasets' tests download from the Hub.
+[fork.sandbox]
+image = "rust:1"
+setup = [
+    ["rustup", "component", "add", "rustfmt", "clippy"],
+    ["sh", "-c", "apt-get update && apt-get install -y --no-install-recommends lld"],
+]
+network = true
+
+[fork.sandbox.env]
+CARGO_HOME = "/cache/cargo"
+CARGO_TARGET_DIR = "/cache/target"
+CARGO_INCREMENTAL = "0"
+CARGO_PROFILE_DEV_DEBUG = "0"
+CARGO_PROFILE_TEST_DEBUG = "0"
+RUSTFLAGS = "-C link-arg=-fuse-ld=lld"
+
+[[fork.steps]]
+name = "fmt"
+run = ["cargo", "fmt", "--all", "--", "--check"]
+minutes = 10
+
+[[fork.steps]]
+name = "check"
+run = ["cargo", "check", "--workspace", "--all-targets"]
+minutes = 60
+quote_from = "^(error|failures:)"
+
+[[fork.steps]]
+name = "clippy"
+run = ["cargo", "clippy", "--workspace", "--tests", "--examples", "--benches", "--", "-D", "warnings"]
+minutes = 60
+quote_from = "^(error|failures:)"
+
+[[fork.steps]]
+name = "test"
+run = ["cargo", "test", "--workspace", "--lib", "--bins", "--tests"]
+minutes = 90
+quote_from = "^(error|failures:)"
+
+[[fork.steps]]
+name = "doc-test"
+run = ["cargo", "test", "--workspace", "--doc"]
+minutes = 60
+quote_from = "^(error|failures:)"

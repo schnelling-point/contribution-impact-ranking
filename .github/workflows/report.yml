@@ -1,0 +1,760 @@
+# The daily report. For each target in targets/, it brings the snapshot up
+# to date, writes the report, counts the day and syncs the project board,
+# as a local run would (see README.md). Adding a target means adding its
+# TOML.
+#
+# The tool is built once and lists the targets; then one job per target
+# clones the target's repository and runs the tool. Each target's snapshot
+# and work clone are kept in the Actions cache between runs, so a run
+# fetches only what changed. Each report is kept as an artifact, and the
+# site (a folder per target, with a page listing them) is deployed from
+# main to GitHub Pages when the repository variable PAGES is "true".
+#
+# Each day's counts (open pull requests and issues, each lane, each check)
+# are committed to main as a row of history/<slug>.csv. That is the
+# backlog's history, and the activity that stops GitHub from disabling
+# this schedule after 60 days without any.
+#
+# For a target with [fork] steps and a [fork.sandbox], a picks job per lane
+# merges that lane's plan as a branch and runs the steps on it, dropping
+# any pull request whose merge breaks one. That runs anyone's code, so it
+# happens in containers, in jobs with no secrets and a read-only token, and
+# the results are treated only as data. A separate page job then rebuilds
+# the target's report with those results, so each lane's plan shows how
+# its branch built.
+#
+# A pull request that changes this file or a target runs the workflow
+# without deploying or committing.
+
+name: Report
+
+on:
+  schedule:
+    # Daily at 05:23 UTC, off the hour, when fewer workflows start.
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Re-fetch every open item (snapshot --full)
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/report.yml
+      - targets/**
+
+permissions:
+  contents: read
+  # The board's sync asks Pages for the site's URL.
+  pages: read
+
+# One run at a time, so two runs never overwrite each other's snapshot.
+# GitHub keeps at most one run waiting and cancels older waiting runs, which
+# is why the weekly --full is scheduled by date rather than by run.
+concurrency:
+  group: report-${{ github.ref }}
+  cancel-in-progress: false
+
+# `shell: bash` adds pipefail, so a command piped into tee still fails its
+# step. Without it, run steps use plain `bash -e`.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Where the jobs after the build put the downloaded tool.
+  TOOL: tool/contribution-impact-ranking
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+      picks: ${{ steps.targets.outputs.picks }}
+      built: ${{ steps.targets.outputs.built }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build
+        run: cargo build --release --locked
+
+      # Lists each target's TOML, slug (owner-name), repository, branch,
+      # board and the lanes whose plans it builds, as JSON for the
+      # per-target jobs. `picks` has one entry per lane to build, and
+      # `built` one per target that builds any. Fails on a TOML that doesn't
+      # parse, or on two targets for the same repository.
+      - name: List the targets
+        id: targets
+        run: |
+          targets=$(./target/release/contribution-impact-ranking targets targets/*.toml)
+          echo "$targets"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          picks=$(jq -c '[.[] | . as $t | .lanes[] | ($t | del(.lanes)) + {lane: .}]' <<<"$targets")
+          echo "picks=$picks" >> "$GITHUB_OUTPUT"
+          built=$(jq -c '[.[] | select(.lanes != [])]' <<<"$targets")
+          echo "built=$built" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the tool
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tool
+          path: target/release/contribution-impact-ranking
+          retention-days: 1
+
+  report:
+    name: report ${{ matrix.target.slug }}
+    needs: build
+    runs-on: ubuntu-latest
+    # A first run with nothing cached is slow for a large target: Mathlib's
+    # snapshot and first report, which fetches every head, take about half
+    # an hour. A day's run then takes a few minutes. The Report step has a
+    # timeout of its own within this one.
+    timeout-minutes: 150
+    strategy:
+      # One target's failure doesn't stop the others.
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.build.outputs.targets) }}
+    env:
+      TARGET: ${{ matrix.target.target }}
+      SLUG: ${{ matrix.target.slug }}
+      REV: origin/${{ matrix.target.branch }}
+      # The snapshot, the work clone, and the time of the last snapshot
+      # --full. A cache entry is tied to this exact list of paths, so
+      # changing the list starts the cache over once.
+      STATE: |
+        data/${{ matrix.target.slug }}.sqlite
+        data/${{ matrix.target.slug }}.git
+        data/${{ matrix.target.slug }}.full
+      FULL_AT: data/${{ matrix.target.slug }}.full
+      # The report, in its folder of the site.
+      OUT: data/site/${{ matrix.target.slug }}
+      HISTORY: history/${{ matrix.target.slug }}.csv
+      # The commit of main that the day's row was added to, for the history
+      # job.
+      HISTORY_BASE: history/${{ matrix.target.slug }}.base
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Full history, for merge bases and patch IDs.
+      - name: Clone ${{ matrix.target.repository }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.target.repository }}
+          path: clone
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Get the tool
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tool
+          path: tool
+
+      # Artifacts don't keep file modes.
+      - name: Make the tool runnable
+        run: chmod +x "$TOOL"
+
+      - name: Restore the snapshot
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.STATE }}
+          key: snapshot-${{ matrix.target.slug }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: snapshot-${{ matrix.target.slug }}-
+
+      # Fails when a path in the config no longer exists on the target's
+      # branch, or the board URL isn't a project's; either needs the config
+      # fixed.
+      - name: Check the config
+        run: ./"$TOOL" check-config "$TARGET" --repo clone --rev "$REV"
+
+      # Runs with --full when asked, or when the last full run was a week or
+      # more ago or isn't recorded.
+      - name: Snapshot
+        id: snapshot
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FULL: ${{ inputs.full }}
+        run: |
+          full=()
+          if [ "$FULL" = "true" ] || [ ! -f "$FULL_AT" ] \
+            || [ $(( $(date +%s) - $(cat "$FULL_AT") )) -ge $(( 7 * 86400 )) ]; then
+            full=(--full)
+          fi
+          {
+            echo '```'
+            ./"$TOOL" snapshot --target "$TARGET" "${full[@]}"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ ${#full[@]} -gt 0 ]; then
+            date +%s > "$FULL_AT"
+          fi
+
+      # Fetches the heads the work clone lacks and caches their facts in the
+      # snapshot. Its timeout leaves the job time to save the snapshot with
+      # whatever heads, facts and merges are done, so a first run too long
+      # for one job continues the next day.
+      - name: Report
+        timeout-minutes: 90
+        run: |
+          {
+            echo '```'
+            ./"$TOOL" report --target "$TARGET" --repo clone --rev "$REV" --out "$OUT"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Adds the day's row to the history as it is on main now, which is
+      # ahead of this run's commit when an older run is re-run. The history
+      # job commits on top of that same commit of main, so its rebase keeps
+      # any row committed since, or stops at a conflict. If the history
+      # can't be read, only this step fails, not the page or the board.
+      - name: Count the day
+        id: count
+        continue-on-error: true
+        run: |
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            git fetch -q --depth=1 origin main
+            git rev-parse FETCH_HEAD > "$HISTORY_BASE"
+            if git cat-file -e "FETCH_HEAD:$HISTORY" 2>/dev/null; then
+              git show "FETCH_HEAD:$HISTORY" > "$HISTORY"
+            fi
+          fi
+          ./"$TOOL" count --target "$TARGET" --repo clone --rev "$REV" --history "$HISTORY" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # After the report, so the heads and facts it added are kept, and even
+      # if it failed, so the next run doesn't have to fetch them again.
+      - name: Save the snapshot
+        if: ${{ !cancelled() && steps.snapshot.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.STATE }}
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+
+      # Uploaded with its <slug>/ folder inside, because download-artifact
+      # unpacks one artifact, or several merged ones, straight into its path.
+      # So the site job gets every report in a folder of its own, and the
+      # jobs that take one report find it in report/<slug>/.
+      - name: Keep the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-${{ matrix.target.slug }}
+          path: data/site
+          retention-days: 14
+
+      # The history with the day's row, and the commit it was based on, for
+      # the history job to commit. Kept a week so that job can be re-run.
+      - name: Keep the history
+        if: ${{ steps.count.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: history-${{ matrix.target.slug }}
+          path: |
+            ${{ env.HISTORY }}
+            ${{ env.HISTORY_BASE }}
+          retention-days: 7
+
+      # Puts every open pull request on the board named in the target's
+      # [board], using the secret PROJECT_TOKEN, which has the project scope
+      # that GITHUB_TOKEN lacks. Off main it only reports what it would
+      # change. It runs last, so a failure here doesn't hold back the page.
+      # A first sync of a large backlog can take longer than the job has
+      # left, so it stops sending changes after 30 minutes and the next
+      # day's run continues. The step's timeout covers a request that
+      # hangs.
+      - name: Sync the board
+        if: ${{ matrix.target.board != '' }}
+        timeout-minutes: 40
+        env:
+          GITHUB_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          PAGES: ${{ vars.PAGES }}
+          PAGES_TOKEN: ${{ github.token }}
+          ON_MAIN: ${{ github.ref == 'refs/heads/main' }}
+        run: |
+          # Not set, or not passed to a pull request from a fork.
+          if [ -z "$GITHUB_TOKEN" ]; then
+            echo "::warning::$TARGET names a board, but the secret PROJECT_TOKEN is not set here; not syncing it"
+            exit 0
+          fi
+          dry=()
+          if [ "$ON_MAIN" != "true" ]; then
+            dry=(--dry-run)
+          fi
+          # Each item links to its row on the target's page. Pages gives the
+          # site's URL, which may be a custom domain or a user site at the
+          # root.
+          page=()
+          if [ "$PAGES" = "true" ]; then
+            if url=$(GH_TOKEN="$PAGES_TOKEN" gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url) && [ -n "$url" ]; then
+              page=(--page "${url%/}/$SLUG/")
+            else
+              echo "::warning::Pages gave no URL for the site; the board's items keep the links they have"
+            fi
+          fi
+          {
+            echo '```'
+            ./"$TOOL" sync-project --target "$TARGET" --repo clone --rev "$REV" --minutes 30 "${page[@]}" "${dry[@]}"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Builds one lane's plan for a target that builds them. The plan's set is
+  # merged as the branch picks-<lane> in a clone, at the revision the day's
+  # report used and from the day's snapshot, and the target's [fork] steps
+  # run on it, each commit in a fresh container (--sandbox). The steps run
+  # anyone's code, so this job holds no secrets, its token can only read,
+  # and it saves no cache. Its JSON result is only data for the page job.
+  # The pull requests' output goes to the log, where it can't issue
+  # workflow commands, and never to the job summary, where it would be
+  # rendered as Markdown. A lane whose plan merges nothing has nothing to
+  # build.
+  picks:
+    name: picks ${{ matrix.pick.slug }} ${{ matrix.pick.lane }}
+    needs: [build, report]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.picks != '[]' }}
+    runs-on: ubuntu-latest
+    # Covers building the revision from scratch (about half an hour for
+    # Candle), the lane's branch, and bisecting a failure. It stays under
+    # GitHub's six-hour limit: the tool stops any step still running at
+    # BUILD_MINUTES and reports what it found, and the rest of the time is
+    # for reporting and removing the image and containers.
+    timeout-minutes: 330
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        pick: ${{ fromJSON(needs.build.outputs.picks) }}
+    env:
+      TARGET: ${{ matrix.pick.target }}
+      SLUG: ${{ matrix.pick.slug }}
+      LANE: ${{ matrix.pick.lane }}
+      REV: origin/${{ matrix.pick.branch }}
+      # The same paths as the report job, to match its cache entry.
+      STATE: |
+        data/${{ matrix.pick.slug }}.sqlite
+        data/${{ matrix.pick.slug }}.git
+        data/${{ matrix.pick.slug }}.full
+      PICKED: picks/${{ matrix.pick.slug }}-${{ matrix.pick.lane }}.json
+      BUILD_MINUTES: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Clone ${{ matrix.pick.repository }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.pick.repository }}
+          path: clone
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Get the tool
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tool
+          path: tool
+
+      - name: Make the tool runnable
+        run: chmod +x "$TOOL"
+
+      # The day's report, for the revision it compared with: the branch may
+      # have moved since, and the plan built must be the one on the page.
+      - name: Get the day's report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report-${{ matrix.pick.slug }}
+          path: report
+
+      - name: Go back to the report's revision
+        run: git -C clone update-ref "refs/remotes/$REV" "$(jq -r .commit "report/$SLUG/report.json")"
+
+      # The plan built is the report's plan for the lane. If it merges
+      # nothing, or wasn't merged with git, `together --branch` would make
+      # no branch.
+      - name: Check whether the lane's plan merges anything
+        id: plan
+        run: |
+          merges=$(jq --arg scope "$LANE lane" \
+            '[.together[]? | select(.scope == $scope and .merged) | .merge | length] | add // 0' \
+            "report/$SLUG/report.json")
+          echo "merges=$merges" >> "$GITHUB_OUTPUT"
+          if [ "$merges" = 0 ]; then
+            echo "::notice::The $LANE lane's plan merges no pull requests, so there is nothing to build"
+          fi
+
+      # Only the snapshot the report job saved in this run.
+      - name: Restore the snapshot
+        if: ${{ steps.plan.outputs.merges != '0' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.STATE }}
+          key: snapshot-${{ matrix.pick.slug }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: snapshot-${{ matrix.pick.slug }}-${{ github.run_id }}-
+          fail-on-cache-miss: true
+
+      # The build, its image and a commit's container together need more
+      # disk than a runner has free.
+      - name: Make room
+        if: ${{ steps.plan.outputs.merges != '0' }}
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Build the lane's plan
+        if: ${{ steps.plan.outputs.merges != '0' }}
+        timeout-minutes: 320
+        run: |
+          mkdir -p picks
+          stop=$(openssl rand -hex 16)
+          echo "::stop-commands::$stop"
+          ./"$TOOL" together --target "$TARGET" --repo clone --rev "$REV" --lane "$LANE" \
+            --branch "picks-$LANE" --build --sandbox --minutes "$BUILD_MINUTES" --json \
+            > "$PICKED.part"
+          echo "::$stop::"
+          mv "$PICKED.part" "$PICKED"
+
+      # Only the tool's own words: numbers and the target's step names,
+      # nothing the pull requests' code printed.
+      - name: Summarize the build
+        if: ${{ hashFiles(env.PICKED) != '' }}
+        run: |
+          jq -r '.branch as $b | $b.built as $u
+            | "Built \($b.name) at \($b.tip[:12]) on \($b.revision[:12]): \($u.merged | length) merged"
+            + (if ($u.left_out | length) > 0
+               then "; left out once built: " + ([$u.left_out[] | "#\(.number) (\(.why.kind))"] | join(", "))
+               else "" end)
+            + (if $u.stopped then "; stopped at \(env.BUILD_MINUTES) minutes, before it was done"
+               elif ([$u.run.steps[] | select(.passed | not)] | length) > 0
+               then "; the branch fails " + ([$u.run.steps[] | select(.passed | not) | .name] | first)
+               else "; it passes " + ([$u.run.steps[].name] | join(", ")) end)
+            + "."' "$PICKED" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the build's result
+        if: ${{ !cancelled() && hashFiles(env.PICKED) != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: picks-${{ matrix.pick.slug }}-${{ matrix.pick.lane }}
+          path: ${{ env.PICKED }}
+          retention-days: 14
+
+  # Rebuilds a target's report at the day's revision from the day's
+  # snapshot, with what its lanes' picks jobs found, so each lane's plan
+  # shows how its branch built. It replaces the report job's page; a target
+  # with no lane built keeps that page. It runs none of the pull requests'
+  # code and reads the picks jobs' results only as data.
+  page:
+    name: page ${{ matrix.target.slug }}
+    needs: [build, report, picks]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.built != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.build.outputs.built) }}
+    env:
+      TARGET: ${{ matrix.target.target }}
+      SLUG: ${{ matrix.target.slug }}
+      REV: origin/${{ matrix.target.branch }}
+      STATE: |
+        data/${{ matrix.target.slug }}.sqlite
+        data/${{ matrix.target.slug }}.git
+        data/${{ matrix.target.slug }}.full
+      OUT: data/site/${{ matrix.target.slug }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Each artifact goes to picks/picks-<slug>-<lane>/, and there are none
+      # if nothing was built. The pattern can also match a target whose slug
+      # starts with this one's, so the next step reads only this target's
+      # lanes, by name.
+      - name: Get the lanes' picks
+        id: picks
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: picks-${{ matrix.target.slug }}-*
+          path: picks
+
+      - name: See which lanes were built
+        id: built
+        env:
+          LANES: ${{ toJSON(matrix.target.lanes) }}
+        run: |
+          : > built.list
+          for lane in $(jq -r '.[]' <<<"$LANES"); do
+            file="picks/picks-$SLUG-$lane/$SLUG-$lane.json"
+            if [ -f "$file" ]; then
+              echo "$file" >> built.list
+            fi
+          done
+          count=$(wc -l < built.list | tr -d ' ')
+          if [ "$count" = 0 ]; then
+            echo "::warning::$SLUG has no lane's plan built this run; its page stays as the report job made it"
+          fi
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+
+      - name: Clone ${{ matrix.target.repository }}
+        if: ${{ steps.built.outputs.count != '0' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.target.repository }}
+          path: clone
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Get the tool
+        if: ${{ steps.built.outputs.count != '0' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tool
+          path: tool
+
+      - name: Make the tool runnable
+        if: ${{ steps.built.outputs.count != '0' }}
+        run: chmod +x "$TOOL"
+
+      - name: Get the day's report
+        if: ${{ steps.built.outputs.count != '0' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report-${{ matrix.target.slug }}
+          path: report
+
+      - name: Go back to the report's revision
+        if: ${{ steps.built.outputs.count != '0' }}
+        run: git -C clone update-ref "refs/remotes/$REV" "$(jq -r .commit "report/$SLUG/report.json")"
+
+      - name: Restore the snapshot
+        if: ${{ steps.built.outputs.count != '0' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.STATE }}
+          key: snapshot-${{ matrix.target.slug }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: snapshot-${{ matrix.target.slug }}-${{ github.run_id }}-
+          fail-on-cache-miss: true
+
+      - name: Report with the picks
+        if: ${{ steps.built.outputs.count != '0' }}
+        run: |
+          {
+            echo '```'
+            mapfile -t built < built.list
+            ./"$TOOL" report --target "$TARGET" --repo clone --rev "$REV" --out "$OUT" \
+              --built "${built[@]}"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the report
+        if: ${{ steps.built.outputs.count != '0' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-${{ matrix.target.slug }}
+          path: data/site
+          retention-days: 14
+          overwrite: true
+
+  # Puts the reports together as the site: a folder per target and a page
+  # listing them. A target without a report this run keeps the page the
+  # live site has for it, so one target's failure doesn't remove its page
+  # or hold back the others. A target with no page there yet, such as a new
+  # one whose first run failed, is left out. Off main, the site is only
+  # kept as an artifact.
+  site:
+    needs: [build, report, page]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      page: ${{ steps.page.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the tool
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tool
+          path: tool
+
+      - name: Make the tool runnable
+        run: chmod +x "$TOOL"
+
+      # Each report into reports/<slug>/.
+      - name: Get the reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: report-*
+          merge-multiple: true
+          path: reports
+
+      # Each target without a report gets its folder from the live site, if
+      # Pages is on and has one. with-pages.txt lists the TOMLs of the
+      # targets that have a page, for the next step.
+      - name: Keep the pages of targets without a report
+        env:
+          TARGETS: ${{ needs.build.outputs.targets }}
+          PAGES: ${{ vars.PAGES }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          site=""
+          if [ "$PAGES" = "true" ]; then
+            site=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url) || site=""
+          fi
+          : > with-pages.txt
+          jq -r '.[] | [.slug, .target] | @tsv' <<<"$TARGETS" | while IFS=$'\t' read -r slug toml; do
+            if [ ! -f "reports/$slug/index.html" ] && [ -n "$site" ]; then
+              rm -rf "kept/$slug"
+              mkdir -p "kept/$slug"
+              got=true
+              for file in index.html report.csv report.json; do
+                curl -fsSL --retry 3 "${site%/}/$slug/$file" -o "kept/$slug/$file" || got=false
+              done
+              if [ "$got" = "true" ]; then
+                mkdir -p "reports/$slug"
+                cp "kept/$slug"/* "reports/$slug/"
+                echo "::warning::$slug has no report this run; its page stays as the site has it"
+              fi
+            fi
+            if [ -f "reports/$slug/index.html" ]; then
+              echo "$toml" >> with-pages.txt
+            else
+              echo "::warning::$slug has no report this run, and no page on the site to keep; it is left out"
+            fi
+          done
+
+      - name: Put the site together
+        run: |
+          tomls=()
+          while IFS= read -r toml; do tomls+=("$toml"); done < with-pages.txt
+          ./"$TOOL" site --reports reports --out site "${tomls[@]}"
+
+      - name: Keep the site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: site
+          retention-days: 7
+
+      # Only main's site is published, not one run by hand on a branch.
+      - name: Upload the page
+        id: page
+        if: ${{ github.ref == 'refs/heads/main' && vars.PAGES == 'true' }}
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+          retention-days: 1
+
+  deploy:
+    needs: site
+    if: ${{ !cancelled() && needs.site.outputs.page == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # Commits each target's counts to main. It is a separate job so the only
+  # token that can push is never in a job that handles pull requests, and
+  # it runs nothing but git.
+  history:
+    name: history ${{ matrix.target.slug }}
+    needs: [build, report]
+    # Runs whenever a target's counts were kept, even if its board sync
+    # failed.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      # One at a time, so that their pushes to main don't race.
+      max-parallel: 1
+      matrix:
+        target: ${{ fromJSON(needs.build.outputs.targets) }}
+    env:
+      SLUG: ${{ matrix.target.slug }}
+      REPOSITORY: ${{ matrix.target.repository }}
+      HISTORY: history/${{ matrix.target.slug }}.csv
+    steps:
+      # A target whose count failed has no artifact.
+      - name: Get the day's counts
+        id: day
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: history-${{ matrix.target.slug }}
+          path: ${{ runner.temp }}/day
+
+      - name: Read the commit the counts are based on
+        id: base
+        if: ${{ steps.day.outcome == 'success' }}
+        run: echo "sha=$(cat "$RUNNER_TEMP/day/$SLUG.base")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ steps.base.outcome == 'success' }}
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+          fetch-depth: 0
+
+      # Commits on the commit of main the row was added to, then rebases
+      # onto main as it is now: git keeps anything committed since, or stops
+      # at a conflict rather than lose a row. A push with this token doesn't
+      # start another workflow run.
+      - name: Commit the counts
+        if: ${{ steps.base.outcome == 'success' }}
+        # Needed for the commit, and for the rebase if main has moved.
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          mkdir -p history
+          cp "$RUNNER_TEMP/day/$SLUG.csv" "$HISTORY"
+          git add "$HISTORY"
+          if git diff --cached --quiet; then
+            echo "The counts are those already committed."
+            exit 0
+          fi
+          # The days of the rows added or changed.
+          days=$(git diff --cached -U0 -- "$HISTORY" | sed -n 's/^+\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\),.*/\1/p' | paste -sd ' ' -)
+          git commit -q -m "Record $REPOSITORY backlog counts for $days"
+          for attempt in 1 2 3; do
+            git fetch -q origin main
+            git rebase -q FETCH_HEAD
+            if git push -q origin HEAD:main; then
+              git log -1 --format='%h %s'
+              exit 0
+            fi
+          done
+          exit 1

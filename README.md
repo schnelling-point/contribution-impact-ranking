@@ -1,0 +1,167 @@
+# contribution-impact-ranking
+
+Ranks the open pull requests of a GitHub repository by impact, and links them
+to the issues they fix, so maintainers can review in order of risk and value
+rather than age.
+
+For each open pull request it works out:
+
+- **Reach.** Which end points a pull request adds or edits, and which others
+  depend on the code it edits. In a Rust project the end points are models,
+  backends and examples, and one depends on a change when its code refers to
+  what changed, directly or through other code. In a Lean project they are
+  areas of the library, and one depends on a change when its modules import
+  the changed files. The end points a pull request edits, plus those that
+  depend on them, are its blast radius. Reach shows how far a mistake could
+  spread, but it doesn't set the lane.
+- **Value.** Thumbs-up reactions on the pull request and on the open issues
+  it fixes.
+- **Relations to other open work.** Duplicates, pull requests that edit the
+  same functions or declarations, merge conflicts between open pull
+  requests, stacked series, and the issues each one fixes.
+- **Review order.** Each pull request goes into a lane by a risk tier based
+  on what it edits: fast, standard or careful, plus a waiting lane for drafts
+  and blocked work. Within a lane,
+  the order is a score of votes, conflicts with other open work and
+  duplicated code removed, divided by estimated review time. Base pull
+  requests come before the ones stacked on them.
+
+The result is a static HTML page, with CSV and JSON alongside. Reports for
+the current targets are rebuilt daily:
+<https://schnelling-point.github.io/contribution-impact-ranking/>.
+
+Current targets are [huggingface/candle](https://github.com/huggingface/candle)
+(Rust) and
+[leanprover-community/mathlib4](https://github.com/leanprover-community/mathlib4)
+(Lean). Everything specific to a repository lives in its TOML file under
+`targets/`; the code has no knowledge of any particular project.
+
+## Requirements
+
+- Rust 1.89 or later
+- git 2.38 or later, for `git merge-tree --write-tree`
+- A GitHub token in `GITHUB_TOKEN`, or a GitHub CLI login (`gh auth login`)
+- A local clone of the target repository
+- Docker, only for `together --sandbox`
+
+## Quick start
+
+```sh
+git clone https://github.com/huggingface/candle ../candle
+cargo run --release -- snapshot --target targets/huggingface-candle.toml
+cargo run --release -- report --target targets/huggingface-candle.toml \
+    --repo ../candle --rev origin/main
+```
+
+`snapshot` stores the open issues and pull requests in a SQLite file under
+`data/`; later runs fetch only what changed. `report` fetches each pull
+request's head into a separate work clone under `data/` (never into your
+clone), then writes `index.html`, `report.csv` and `report.json` to
+`data/huggingface-candle-report/`. The page needs no server. The first run
+of each is slow; later runs are incremental.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `check-config` | Validate a target's TOML against a revision of the clone |
+| `snapshot` | Create or update the local snapshot of open issues and pull requests |
+| `analyze` | Print types, reach, stacks and overlaps for pull requests in the snapshot |
+| `report` | Write the HTML page, CSV and JSON |
+| `related` | List the open work a branch or pull request relates to |
+| `together` | Choose a set of pull requests that merge cleanly together, and optionally build it |
+| `count` | Record the day's backlog counts in a history CSV |
+| `sync-project` | Mirror the ranking onto a GitHub Projects board |
+| `targets`, `site` | Used by the daily workflow to build the multi-target site |
+| `record-fixtures`, `record-facts` | Record test fixtures |
+
+`cargo run -- <command> --help` lists the options.
+
+### Before opening a pull request
+
+`related` checks a branch as if it were already a pull request. It lists the
+open pull requests it is stacked on, duplicates, conflicts with, or changes
+the same code as, with the evidence for each, and shows where the report
+would rank it. `--json` gives machine-readable output.
+
+```sh
+cargo run --release -- related --target targets/huggingface-candle.toml \
+    --repo ../candle --rev origin/main
+```
+
+### Merging several at once
+
+`together` takes the top pull requests of a lane (or a topic, or a list of
+numbers) and picks the most valuable subset that merges without conflicts,
+including whatever each one is stacked on. It explains why each of the
+others was left out and which open pull requests will need a rebase.
+
+```sh
+cargo run --release -- together --target targets/huggingface-candle.toml \
+    --repo ../candle --rev origin/main --lane fast
+```
+
+With `--branch NAME` it creates the merge as a branch in the clone, one merge
+commit per pull request. With `--build` it also runs the target's build and
+test steps on that branch, bisects to find any pull request whose merge
+breaks them, and drops it.
+
+**`--build` runs the pull requests' code.** Use it only on code you trust,
+or add `--sandbox`, which runs every step in a fresh Docker container with
+no capabilities, no access to the host beyond the checkout, and no network
+unless the target's config allows it.
+
+## Adding a target
+
+Add a TOML file to `targets/`. It names the repository and branch, the end
+points that reach is counted in (Candle's models and backends, Mathlib's
+areas), path rules for change types, topics, lane settings and ranking
+weights. The two existing files are commented examples. Validate a new one
+with:
+
+```sh
+cargo run -- check-config targets/<owner>-<name>.toml --repo <clone> --rev origin/main
+```
+
+## Daily report
+
+`.github/workflows/report.yml` runs once a day for every TOML file in
+`targets/`. It updates each target's snapshot (cached between runs), writes
+its report, commits the day's counts to `history/<owner>-<name>.csv`, and
+syncs the target's project board if it has one (using the `PROJECT_TOKEN`
+secret). If the repository variable `PAGES` is `true`, it publishes all the
+reports to GitHub Pages. For targets with a `[fork.sandbox]`, it also builds
+each lane's merge plan in a sandbox and shows the results on the page.
+
+## Why
+
+On 2026-11-25 Candle had 468 open pull requests and 547 open issues. A few
+queries showed:
+
+- Five open pull requests add backward passes to overlapping sets of fused
+  ops (`rms_norm`, `layer_norm`, `softmax_last_dim`) in the same file,
+  `candle-nn/src/ops.rs`. The related issue, #2168, is still open.
+- One 2,770-line pull request (#3668) is mostly four other open pull
+  requests: 18 of its 26 commits come from them.
+- 388 of the 468 open pull requests have no reactions at all, so voting
+  alone can't order the review queue.
+- About half of Candle's 123 models refer to `rms_norm`, while a one-file
+  RoPE change in `quantized_qwen3.rs` (#3666) reaches one model. Line counts
+  don't show that difference.
+
+Some of these are the author's own pull requests: the stacked series #3664
+to #3668, and #4059, one of the five backward-pass pull requests.
+
+## Documents
+
+| Document | Contents |
+|---|---|
+| [docs/design.md](docs/design.md) | The model, scoring, review order and architecture |
+| [docs/roadmap.md](docs/roadmap.md) | Planned work: Lean, forks, other languages, benchmarks |
+| [docs/research/prior-art.md](docs/research/prior-art.md) | How nixpkgs, Rust, Kubernetes, Linux, llama.cpp, VS Code and others handle review backlogs |
+| [docs/research/candle-snapshot-2026-11-25.md](docs/research/candle-snapshot-2026-11-25.md) | Evidence from Candle's open backlog: duplicate clusters, stacks, reach, votes |
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option.

@@ -1,0 +1,4 @@
+/target
+
+# Local snapshots (`snapshot`): a cache of the target, rebuilt on demand.
+/data/
