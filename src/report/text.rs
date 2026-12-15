@@ -8,7 +8,6 @@ use std::fmt::Write as _;
 use super::{BumpReport, ChangeReport, Report, TopicTag, ascii, numbered};
 use crate::checks::{self, Check, ClosedIssue, Edited};
 use crate::claims::Claims;
-use crate::codegraph::Language;
 use crate::config::{Rank, Waiting};
 use crate::fixes::How;
 use crate::order::Lane;
@@ -42,19 +41,8 @@ pub fn text(report: &Report) -> String {
     line(&mut out, &format!("end points: {}", counts.join(", ")));
     line(
         &mut out,
-        match report.graph.language {
-            Language::Rust => {
-                "reach: end points added (+N) and edited (~N), then the blast radius: for each \
-                 kind, the end points edited plus those reached through code, out of the kind's \
-                 total\n"
-            }
-            Language::Lean => {
-                "reach: end points added (+N) and edited (~N), then the blast radius: for each \
-                 kind, the end points edited plus those reached through imports, out of the \
-                 kind's total, and the modules that import an edited one, directly or not \
-                 (downstream)\n"
-            }
-        },
+        "reach: end points added (+N) and edited (~N), then the blast radius: for each kind, \
+         the end points edited plus those reached through code, out of the kind's total\n",
     );
 
     if let Some(rule) = describe_waiting(&report.rules.waiting) {
@@ -383,18 +371,11 @@ pub fn text(report: &Report) -> String {
     let graph = &report.graph;
     // If the graph wasn't built, the warnings already say so.
     if graph.error.is_none() {
-        let summary = match graph.language {
-            Language::Rust => format!(
-                "code graph: {} items in {} files, {} references between them; {} of the {} \
-                 references in their code resolve to an item in the workspace",
-                graph.items, graph.files, graph.edges, graph.resolved, graph.references
-            ),
-            Language::Lean => format!(
-                "module graph: {} modules, {} imports between them; {} of the {} imports in \
-                 their headers are modules of the repository",
-                graph.items, graph.edges, graph.resolved, graph.references
-            ),
-        };
+        let summary = format!(
+            "code graph: {} items in {} files, {} references between them; {} of the {} \
+             references in their code resolve to an item in the workspace",
+            graph.items, graph.files, graph.edges, graph.resolved, graph.references
+        );
         line(&mut out, &summary);
     }
     let repeats = &report.repeats;
@@ -663,29 +644,24 @@ pub(super) fn describe_reach(change: &ChangeReport) -> String {
 
 /// `models 48/123, examples 41/120`: for each kind, how many of the
 /// revision's end points a change edits or reaches through code, if it
-/// reaches any. For Lean, `; 412 modules downstream` follows: the modules
-/// that import those it edits, if there are any.
+/// reaches any.
 pub(super) fn describe_radius(
     change: &ChangeReport,
     endpoints: &BTreeMap<String, usize>,
 ) -> Option<String> {
-    let mut parts = Vec::new();
-    if change.reach.values().any(|t| !t.reached.is_empty()) {
-        let kinds: Vec<String> = change
-            .reach
-            .iter()
-            .filter(|(_, t)| t.radius() > 0)
-            .map(|(kind, t)| {
-                let of = endpoints.get(kind).copied().unwrap_or(0);
-                format!("{kind} {}/{of}", t.radius())
-            })
-            .collect();
-        parts.push(kinds.join(", "));
+    if change.reach.values().all(|t| t.reached.is_empty()) {
+        return None;
     }
-    if let Some(n) = change.downstream.filter(|&n| n > 0) {
-        parts.push(format!("{n} module{} downstream", plural(n)));
-    }
-    (!parts.is_empty()).then(|| parts.join("; "))
+    let kinds: Vec<String> = change
+        .reach
+        .iter()
+        .filter(|(_, t)| t.radius() > 0)
+        .map(|(kind, t)| {
+            let of = endpoints.get(kind).copied().unwrap_or(0);
+            format!("{kind} {}/{of}", t.radius())
+        })
+        .collect();
+    Some(kinds.join(", "))
 }
 
 /// What a type also changes: at most six groups, then how many more.

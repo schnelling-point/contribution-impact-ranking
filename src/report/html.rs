@@ -22,7 +22,6 @@ use super::text::{
 };
 use super::{BumpReport, BumpedDependency, ChangeReport, IssueReport, Report, numbered};
 use crate::checks::{self, Check};
-use crate::codegraph::Language;
 use crate::conflicts::Conflict;
 use crate::fixes::How;
 use crate::fork::{BuildBreak, BuiltPlan};
@@ -166,12 +165,8 @@ pub fn html(report: &Report, views: &Views) -> Result<String> {
         "Reach map",
         &format!(
             "The code's end points{} by directory. For the chosen pull request, + marks those it \
-             adds, ~ those it edits, and &gt; those that {}.",
+             adds, ~ those it edits, and &gt; those that use its code.",
             kinds(report, "and"),
-            match report.graph.language {
-                Language::Rust => "use its code",
-                Language::Lean => "import it",
-            }
         ),
     );
     principles(&mut out, report);
@@ -893,11 +888,9 @@ fn reach_words(report: &Report, change: &ChangeReport) -> Option<String> {
     if !edited.is_empty() {
         parts.push(format!("edits {}", listed(&edited)));
     }
-    let verb = match (report.graph.language, reached) {
-        (Language::Rust, 1) => "uses its code",
-        (Language::Rust, _) => "use its code",
-        (Language::Lean, 1) => "imports it",
-        (Language::Lean, _) => "import it",
+    let verb = match reached {
+        1 => "uses its code",
+        _ => "use its code",
     };
     match (reached, edited.is_empty()) {
         (0, _) => {}
@@ -2895,37 +2888,17 @@ fn help(out: &mut String, report: &Report) {
             format!(
                 "End points are the units that reach is counted in{}. Shared files, which other \
                  code depends on, belong to no end point. A pull request's reach is the end \
-                 points it adds, the ones it edits, and the ones it reaches: {} The Reach column \
+                 points it adds, the ones it edits, and the ones it reaches: those whose code \
+                 uses code it edits, directly or through other code. A change to a function that \
+                 many end points call reaches all of them. The Reach column \
                  shows the ones it adds (+N) and edits (~N), then its blast radius: for each kind \
                  of end point, the ones it edits that the revision still has, plus the ones it \
                  reaches. The end points it only reaches don't affect its risk tier. {}",
                 kinds(report, "and"),
-                match report.graph.language {
-                    Language::Rust => {
-                        "those whose code uses code it edits, directly or through other code. A \
-                         change to a function that many end points call reaches all of them."
-                    }
-                    Language::Lean => {
-                        "those whose modules import a module it edits, directly or indirectly. \
-                         A change to a widely imported module reaches every end point that \
-                         depends on it."
-                    }
-                },
                 match &report.graph.error {
                     Some(_) => "The code graph was not built for this report, so no end points \
                                 are reached through code."
                         .to_string(),
-                    None if report.graph.language == Language::Lean => format!(
-                        "Imports come from the graph of the {} modules at the revision, built \
-                         from each module's import header. Tests are left out, since nothing \
-                         imports a test. Each row also gives the number of modules downstream: \
-                         those that import an edited module directly or indirectly, and so may \
-                         be rebuilt after the change. A change that leaves a module's exported \
-                         interface unchanged may spare some of them. Changes to what every \
-                         module is built with, such as the toolchain, the lakefile or the \
-                         package manifest, rebuild everything and are not counted.",
-                        report.graph.items
-                    ),
                     None => format!(
                         "Uses come from a graph of the {} items in the code at the revision, \
                          linking each item to the items its code refers to. A path refers to \
@@ -3034,13 +3007,9 @@ fn help(out: &mut String, report: &Report) {
                 "Stacked pull requests contain other pull requests' commits{}. Duplicates look \
                  like the same work, based on the evidence for each pair; a cluster of duplicates \
                  is built pair by pair, so two members may be related only through a third. \
-                 Overlapping pull requests change the same {}, so merging one may make the other \
-                 conflict.",
+                 Overlapping pull requests change the same functions or types, so merging one may \
+                 make the other conflict.",
                 declared(&report.rules.declared),
-                match report.graph.language {
-                    Language::Rust => "functions or types",
-                    Language::Lean => "declarations",
-                }
             ),
         ),
     ];
@@ -3096,19 +3065,11 @@ fn help(out: &mut String, report: &Report) {
         .map_or(0, |i| i + 1);
     terms.splice(at..at, extra);
     // The terms the review order's columns use, after the lanes.
-    let (uses, reach_by) = match report.graph.language {
-        Language::Rust => (
-            "use its code",
-            "An end point counts when its code uses an item the change edits, directly or \
-             through other code.",
-        ),
-        Language::Lean => (
-            "import it",
-            "An end point counts when one of its modules imports a module the change edits, \
-             directly or indirectly, whether or not it uses what changed: a new declaration \
-             that nothing uses yet still counts every end point downstream of its file.",
-        ),
-    };
+    let (uses, reach_by) = (
+        "use its code",
+        "An end point counts when its code uses an item the change edits, directly or through \
+         other code.",
+    );
     let new = [
         (
             "place",
@@ -3179,10 +3140,7 @@ fn help(out: &mut String, report: &Report) {
 /// A term's definition in a sentence or two, for the help and for the
 /// page to show on hover.
 fn short_definition(report: &Report, id: &str) -> String {
-    let uses = match report.graph.language {
-        Language::Rust => "use its code",
-        Language::Lean => "import it",
-    };
+    let uses = "use its code";
     let waiting = if has_waiting_lane(report) {
         "; and waiting, for work that isn't ready"
     } else {

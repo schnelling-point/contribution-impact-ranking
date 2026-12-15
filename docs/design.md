@@ -65,15 +65,15 @@ The code graph answers the question: if this code changes, what depends on
 it? It is built in levels, each replacing the guesses of the level below
 with facts.
 
-| Level | Rust | Lean |
-|---|---|---|
-| L0 | Path rules from the TOML (`candle-transformers/src/models/*` is a model) | The same |
-| L1 | The crate graph, from each `Cargo.toml` | The module graph, from each file's `import` lines (exact) |
-| L2 | Items (functions, methods, types, macro calls) parsed with `syn`, and what each one's code refers to (approximate) | Declarations, found where each command starts |
-| L3 (planned) | rust-analyzer's SCIP index | The `.ilean` files that come with a build, which record each name's uses |
+| Level | Source |
+|---|---|
+| L0 | Path rules from the TOML (`candle-transformers/src/models/*` is a model) |
+| L1 | The crate graph, from each `Cargo.toml` |
+| L2 | Items (functions, methods, types, macro calls) parsed with `syn`, and what each one's code refers to (approximate) |
+| L3 (planned) | rust-analyzer's SCIP index |
 
 **End points** are the units the TOML declares as meaningful: Candle's
-models, examples and backends, or Mathlib's areas. A pull request *adds*
+models, examples and backends. A pull request *adds*
 and *edits* the end points its files are in, and *reaches* the end points
 whose code depends, directly or through other code, on code it edits. Its
 **reach** is all of these. Its **blast radius** is the end points it edits
@@ -114,42 +114,6 @@ risk tier, which goes by what it edits: a change to core code reaches
 nearly every model, so a blast radius is close to all-or-nothing and a
 weight can't tune it.
 
-### Lean
-
-A tree with `lakefile.lean` or `lakefile.toml` at its root is a Lean
-project. Each `.lean` file is a module, and its header lists the modules it
-imports. The header is read as Lean reads it: `module` and `prelude`, then
-the imports, each optionally marked `public`, `private` or `meta` and
-optionally followed by `all`, with comments allowed anywhere. The first
-other word ends the header, so an `import` inside a docstring doesn't
-count. A module's file is its name as a path from the root
-(`Mathlib.Algebra.Group.Basic` is `Mathlib/Algebra/Group/Basic.lean`), and
-a name with no file there belongs to another package, such as Lean,
-Batteries or Aesop. Tests are left out, as they are for Rust: a test
-imports code, but no code imports a test.
-
-A change reaches the end points of the modules that import what it edits,
-directly or indirectly, each with its chain of imports. Each row also gives
-the number of modules downstream, which a build may have to rebuild. Two
-things aren't counted: a change that leaves a module's exported interface
-alone may spare some of them, and a change to `lean-toolchain`, the
-lakefile or `lake-manifest.json` rebuilds everything. Modules are found
-from the root only, so a package whose sources sit under a `srcDir` (Lean's
-own are under `src/`) would resolve few imports. The report's count of
-imports that name a module of the repository shows when that happens.
-
-Lean's syntax is extensible, so files aren't parsed. Declarations are found
-where their commands start: at the first column of a line, with a doc
-comment, an attribute, a modifier, a `#` command or a command keyword,
-skipping comments and strings. A line that starts with anything else
-continues the command before it. A declaration (`theorem`, `lemma`, `def`,
-`instance`, `structure`, `class`, `inductive`, `abbrev`, `example`,
-`axiom`, `opaque`, `alias`, and Mathlib's `irreducible_def` and
-`proof_wanted`) is named by its full name under the open namespaces, unless
-it starts with `_root_`. One without a name, such as an anonymous instance
-or an example, is named by its header. Declarations are used to find
-overlaps and duplicates; reach goes by imports.
-
 ## The work graph
 
 Nodes are pull requests and issues. Edges:
@@ -157,8 +121,8 @@ Nodes are pull requests and issues. Edges:
 | Edge | Found by |
 |---|---|
 | `fixes` | GitHub's closing references, and the text of the title, body and commit subjects: a fixing word (fix, close, resolve, address, toward, part of, implement, requested) before an issue number in the same sentence, unless a nearby negation says otherwise; such a word in a heading or label over a list of references; or an issue number in the title. On Candle, the text alone finds all of GitHub's closing references, and a few dozen more links to open issues, nearly all of them right |
-| `stacked-on` | Pull request B contains A's commits, matched by SHA or by `git patch-id` (which survives rebases), and has commits of its own. A base often gains commits after a stacked branch was cut, so B needs only half of A's commits, and at least two. Pull requests that each hold half of the other's commits only share history. A target can also declare stacks in descriptions (`[stacks] phrases`, such as Mathlib's `- [ ] depends on: #123`), unless the commits contradict the declaration |
-| `overlaps` | Both change the same item: a Rust function, method, type or macro call, or a Lean declaration. Pull requests that share commits aren't compared, and neither are a pull request and one it is stacked on. A shared item predicts merge conflicts where a shared file doesn't: of sampled Candle pairs that each merge cleanly onto the revision, about one in four that share an item conflict with each other, against one in twenty that share only a Rust file |
+| `stacked-on` | Pull request B contains A's commits, matched by SHA or by `git patch-id` (which survives rebases), and has commits of its own. A base often gains commits after a stacked branch was cut, so B needs only half of A's commits, and at least two. Pull requests that each hold half of the other's commits only share history. A target can also declare stacks in descriptions (`[stacks] phrases`, such as `- [ ] depends on: #123`), unless the commits contradict the declaration |
+| `overlaps` | Both change the same item: a Rust function, method, type or macro call. Pull requests that share commits aren't compared, and neither are a pull request and one it is stacked on. A shared item predicts merge conflicts where a shared file doesn't: of sampled Candle pairs that each merge cleanly onto the revision, about one in four that share an item conflict with each other, against one in twenty that share only a Rust file |
 | `duplicates` | The same work done twice. Evidence: the same commits by SHA or patch ID, when neither is stacked on the other (commits of a base both are stacked on don't count); closing the same issue (#4079 and #4082 both close #4064); adding the same item (#3526 and #4059 both add `RmsNorm`'s `bwd`); making the same change to a file, compared line by line with each line's words sorted; or similar titles together with a rarely changed item that both change. Title similarity is IDF-weighted word overlap of at least 0.25, and an item is rare when at most 4 open pull requests change it; without the rare item, template titles such as "candle-onnx: Implement X operator" would all match |
 | `series` | Connected groups of `stacked-on`. Author and branch names don't matter: several of Candle's stacks are built on another contributor's pull request |
 | `supersedes` (planned) | A's changed items are a superset of B's, with tests at least as complete |
@@ -250,8 +214,8 @@ touched but not measured.
    - *careful:* high risk, such as new backends, autograd core and
      dispatch;
    - *waiting:* not ready for review, whatever the risk. A target says what
-     that means in `[lanes.waiting]`: drafts, or labels such as Mathlib's
-     `awaiting-author` and `blocked-by-other-PR`. Each row says why it
+     that means in `[lanes.waiting]`: drafts, or labels such as
+     `awaiting-author`. Each row says why it
      waits. A target that sets nothing has no waiting lane, and its drafts
      go last in their lanes.
 
@@ -308,9 +272,8 @@ doesn't merge cleanly says so and counts no conflicts. Pairs that both
 merge cleanly and change a file in common are merged together, onto the
 revision, only where the lines they change in such a file overlap or touch.
 Git can only conflict there, so the other pairs are counted as clean
-without being merged. This matters at Mathlib's size: of its more than
-200,000 such pairs, over 99% change lines apart, most of them only sharing
-`Mathlib.lean`, the list of imports that every new file is added to. The
+without being merged. On a large backlog most pairs that share a file
+change lines apart, so few pairs need a merge. The
 ranges come from a histogram diff with context, as git's merges use; a file
 that is added, removed, renamed, binary or merged by a custom driver has no
 ranges and is always merged. Two pull requests are not merged together if
@@ -460,7 +423,7 @@ the topic, so the topic still shows all its work.
 A target with no topics gets one per type. Topics that match nothing are
 dropped from the counts, so a TOML can list topics before any work exists.
 Candle has almost no labels on open items, so its topics come from types,
-paths, titles and authors. Mathlib's come from its `t-*` labels.
+paths, titles and authors.
 
 ## Machines
 
@@ -852,12 +815,10 @@ One crate, split into modules:
 | `local` | Facts for a set of pull requests: fetch missing heads and other branches' tips, read facts in parallel, and cache them by head and revision |
 | `manifest` | Cargo manifests: each dependency's required version, and the bumps between two manifests |
 | `items` | Rust items and their line spans from `syn`, and each item's tokens for `repeats` |
-| `leanitems` | Lean declarations and their line spans |
 | `repeats` | Families of repeated code at the revision, and what each open pull request adds or replaces |
 | `classify` | Types, L0 reach (which end points a pull request's files are in, and which it adds) and machines |
 | `topics` | Topics and subtopics for pull requests and issues |
 | `codegraph` | Rust's crate graph and item graph at the revision, and each pull request's reach with its chains |
-| `leangraph` | Lean's module graph, and each pull request's reach and modules downstream |
 | `workgraph` | Stacks, series, overlaps, duplicates and clusters |
 | `fixes` | `fixes` edges from closing references and text |
 | `problems` | Issues that are one problem |
@@ -925,19 +886,6 @@ document the schema:
   `pull`, `setup`, `env`, `fetch` and `network`
 
 `check-config` validates a config against a revision of a local clone.
-
-**Mathlib** is the second target. It is written in Lean, whose imports give
-L1 exactly, and its backlog (about 3,000 open pull requests in December
-2026) is larger than any Hugging Face repository's and is held up by what
-the work graph shows: conflicts, and pull requests waiting on others.
-Mathlib's CI already does part of the work: a bot labels a pull request
-`blocked-by-other-PR` from the "depends on" lines in its description,
-another labels conflicts with `master`, and others report the declarations
-a pull request changes and duplicate declarations. The report adds how open
-pull requests relate to each other (conflicts between them, not only with
-`master`; the same work twice; `related` for authors), reach, and an order.
-Votes are rare on its pull requests, so the order runs on conflicts and
-review time.
 
 ## Open questions
 

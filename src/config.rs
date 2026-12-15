@@ -232,9 +232,8 @@ pub struct Lanes {
 
 /// What marks a change as not ready for review: it waits on its author, on
 /// another change, or on a decision. Such a change goes to the waiting lane
-/// whatever its risk. Mathlib marks these with labels (`awaiting-author`,
-/// `blocked-by-other-PR`, `WIP`, ...), which its review dashboard reads the
-/// same way.
+/// whatever its risk. A project may mark these with labels, such as
+/// `awaiting-author` or `WIP`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Waiting {
@@ -271,7 +270,7 @@ impl Waiting {
 }
 
 /// Stacks that a change's description declares, in addition to those its
-/// commits show. Mathlib's descriptions say `- [ ] depends on: #123`. A
+/// commits show, such as `- [ ] depends on: #123`. A
 /// change built on another may not contain the other's commits, or may
 /// contain them through a merge of the other's branch, and then
 /// [`crate::workgraph::stacks`] can't tell the pair from two changes built

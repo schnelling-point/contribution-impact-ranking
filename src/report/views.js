@@ -1440,18 +1440,14 @@
       for (const [e, way] of d.radius || []) reached.set(V.endpoints[e], way.map((i) => V.items[i]));
     }
     const mark = (path) => (added.has(path) ? '+' : edited.has(path) ? '~' : reached.has(path) ? '>' : '');
-    // Lean's items are modules, each imported by the next.
-    const lean = V.language === 'lean';
-    const through = lean ? 'through imports' : 'through code';
     const parts = [];
     if (!d) {
-      parts.push(h('p', { class: 'note' }, 'Choose a pull request in any tab, or find one above, to mark the end points it adds (+) and edits (~), and those that ' + (lean ? 'import it' : 'use its code') + ' (>).'));
+      parts.push(h('p', { class: 'note' }, 'Choose a pull request in any tab, or find one above, to mark the end points it adds (+) and edits (~), and those that use its code (>).'));
     } else {
       // The same words and count as its row.
       const r = row(state.pr);
-      let text = '#' + state.pr + ' ' + (r.reach || 'adds and edits no end point, and none ' + (lean ? 'import it' : 'use its code')) +
+      let text = '#' + state.pr + ' ' + (r.reach || 'adds and edits no end point, and none use its code') +
         (r.reach ? ': ' + r.radius + ' of ' + R.of + ' ' + R.noun + ' in all' : '') + '.';
-      if (d.downstream) text += ' ' + plural(d.downstream, 'module') + (d.downstream === 1 ? ' imports' : ' import') + ' what it edits, directly or indirectly.';
       if (d.shared) text += ' It changes ' + plural(d.shared, 'shared file') + ' outside any end point.';
       parts.push(h('p', { class: 'summary-line' }, text));
       if (reached.size) {
@@ -1463,9 +1459,8 @@
       }
     }
     // `Attention::forward uses Tensor::matmul, which uses Shape::elem_count`,
-    // with each item's file in its tooltip. For Lean, the verb is "imports"
-    // instead of "uses".
-    const verb = lean ? 'imports' : 'uses';
+    // with each item's file in its tooltip.
+    const verb = 'uses';
     const used = (items) => {
       const out = [];
       items.slice().reverse().forEach(([file, item], i) => {

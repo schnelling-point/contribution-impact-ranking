@@ -52,10 +52,6 @@
 //! field's type), and every path in the code counts whatever the
 //! configuration, such as a norm's fallback that a model never takes.
 //! Tests aren't followed: a test calls code, but nothing calls a test.
-//!
-//! A tree with a lakefile at its root is a Lean project: its graph is one
-//! of modules and their imports instead, from [`leangraph`], with the
-//! target's tests (`[size.tests]`) left out.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
@@ -64,34 +60,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::classify::Classifier;
 use crate::items::{self, Import, Node, Nodes, Ref};
-use crate::leangraph;
 use crate::local::parallel;
 use crate::repo::{Facts, WorkClone};
-use crate::scores::Scorer;
 
 /// The code graph at a revision, as a report shows it: its size, and the
 /// end points each open change reaches.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CodeGraph {
-    /// The language of the code, which determines what its items are.
-    #[serde(default, skip_serializing_if = "Language::is_rust")]
-    pub language: Language,
-    /// How many Rust files of the workspace's crates were read, or how many
-    /// Lean modules.
+    /// How many Rust files of the workspace's crates were read.
     pub files: usize,
     /// Of those, the ones that don't parse.
     pub unparsed: Vec<String>,
-    /// How many items there are outside tests, or how many Lean modules.
+    /// How many items there are outside tests.
     pub items: usize,
-    /// How many references between items were found, or how many imports
-    /// between modules, each counted once per module.
+    /// How many references between items were found.
     pub edges: usize,
     /// How many references (paths and method calls) are written outside
     /// tests, each counted once per item, and how many of them resolve to
     /// an item of the workspace: the rest refer to the standard library or
-    /// other crates. For Lean, how many imports the headers have, and how
-    /// many of them refer to a module of the repository: the rest refer to
-    /// other packages.
+    /// other crates.
     pub references: usize,
     pub resolved: usize,
     /// Why the code couldn't be read, if it couldn't. The report then
@@ -108,38 +95,18 @@ pub struct CodeGraph {
     pub changes: Vec<Radius>,
 }
 
-/// The language of a graph, which determines what its items are.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Language {
-    /// Rust items, and the items their code refers to.
-    #[default]
-    Rust,
-    /// Lean's modules, and the modules each imports.
-    Lean,
-}
-
-impl Language {
-    fn is_rust(&self) -> bool {
-        *self == Language::Rust
-    }
-}
-
 /// The end points a change reaches through references to the items it
 /// edits.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Radius {
     pub number: u64,
-    /// How many items it edits that the revision has, or how many modules.
+    /// How many items it edits that the revision has.
     pub edited: usize,
     /// By kind and end point, the chain by which it is reached, as indexes
     /// into [`CodeGraph::steps`]: from an item the change edits to the
     /// first item reached in the end point, each item used by the next. The
     /// end points that contain the change's own files are left out.
     pub reached: BTreeMap<String, BTreeMap<String, Vec<usize>>>,
-    /// Lean only: the modules that import those it edits, directly or not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub downstream: Option<usize>,
 }
 
 /// An item, by its file and its path in that file, as [`items`] writes it;
@@ -198,29 +165,18 @@ impl CodeGraph {
     }
 }
 
-/// The files that make a tree a Lake package (a Lean project) when they
-/// are at its root.
-const LAKEFILES: [&str; 2] = ["lakefile.lean", "lakefile.toml"];
-
 /// The code graph at `rev`, a commit in `work` whose tree the classifier
-/// has, with the end points each change in `facts` reaches. It is Lean's
-/// when the tree has a lakefile at its root, leaving out the files
-/// `scorer` counts as tests, and Rust's otherwise.
+/// has, with the end points each change in `facts` reaches.
 pub fn read(
     work: &WorkClone,
     rev: &str,
     classifier: &Classifier,
-    scorer: &Scorer,
     facts: &[Facts],
 ) -> Result<CodeGraph> {
-    let tree = classifier.tree();
-    let lean = LAKEFILES.iter().any(|file| tree.contains(file));
-    let paths: Vec<&str> = tree
+    let paths: Vec<&str> = classifier
+        .tree()
         .entries()
-        .filter(|path| match lean {
-            true => path.ends_with(".lean"),
-            false => path.ends_with(".rs") || path.ends_with("Cargo.toml"),
-        })
+        .filter(|path| path.ends_with(".rs") || path.ends_with("Cargo.toml"))
         .collect();
     let blobs = work.files(rev, &paths)?;
     let files: Vec<(String, String)> = paths
@@ -233,10 +189,6 @@ pub fn read(
             .endpoint_of(path)
             .map(|(kind, endpoint)| (kind.to_string(), endpoint.to_string()))
     };
-    if lean {
-        let test = |path: &str| scorer.is_test(path);
-        return Ok(leangraph::build(&files, &endpoint, &test, facts));
-    }
     build(&files, &endpoint, facts)
 }
 
@@ -283,7 +235,6 @@ pub fn build(
             number: facts.number,
             edited,
             reached,
-            downstream: None,
         });
     }
     Ok(out)
@@ -610,7 +561,6 @@ impl Graph {
 
     fn summary(&self) -> CodeGraph {
         CodeGraph {
-            language: Language::Rust,
             files: self.files.len() + self.unparsed.len(),
             unparsed: self.unparsed.clone(),
             items: self.nodes.iter().filter(|n| !n.test).count(),
@@ -1433,58 +1383,6 @@ impl candle::Module for Linear {
                 })
             })
             .collect()
-    }
-
-    #[test]
-    fn a_tree_with_a_lakefile_is_read_as_lean_without_its_tests() {
-        use crate::config::Config;
-        use crate::repo::testing::{commit, git, write};
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("source");
-        std::fs::create_dir_all(&root).unwrap();
-        git(&root, &["init", "-q", "-b", "main"]);
-        write(&root, "Lib/A.lean", "module\n");
-        write(&root, "Lib/B.lean", "module\npublic import Lib.A\n");
-        write(&root, "LibTest/T.lean", "import Lib.A\n");
-        // Rust too, which a Lean tree's graph leaves out.
-        write(&root, "Cargo.toml", "[package]\nname = \"x\"\n");
-        write(&root, "src/lib.rs", "pub fn f() {}\n");
-        let rust = commit(&root, "without a lakefile");
-        write(&root, "lakefile.toml", "name = \"lib\"\n");
-        let lean = commit(&root, "with one");
-        git(&root, &["checkout", "-q", "-b", "a"]);
-        write(&root, "Lib/A.lean", "module\n-- edited\n");
-        write(&root, "src/lib.rs", "pub fn f() { let _ = 1; }\n");
-        let edit = commit(&root, "edit A and f");
-        let work = WorkClone::open(&dir.path().join("work.git"), &root).unwrap();
-        let config = Config::parse(
-            "[repository]\nowner = \"o\"\nname = \"r\"\n[endpoints.libs]\npaths = [\"Lib/*\"]\n\
-             [size.tests]\nweight = 0.25\npaths = [\"LibTest\"]\n",
-        )
-        .unwrap();
-        let scorer = Scorer::new(&config).unwrap();
-        let graph_at = |rev: &str| {
-            let tree = crate::repo::tree_at(&root, rev).unwrap();
-            let classifier = Classifier::new(&config, tree).unwrap();
-            let facts = [work.facts(1, &edit, rev).unwrap().unwrap()];
-            read(&work, rev, &classifier, &scorer, &facts).unwrap()
-        };
-        let graph = graph_at(&lean);
-        assert_eq!(graph.language, Language::Lean);
-        // A and B; the test is left out.
-        assert_eq!((graph.files, graph.edges), (2, 1));
-        let radius = graph.of(1).unwrap();
-        assert_eq!(radius.downstream, Some(1));
-        assert_eq!(radius.of_kind("libs").collect::<Vec<_>>(), ["Lib/B.lean"]);
-        // Without the lakefile, the graph is Rust's: f is edited, and
-        // nothing uses it.
-        let graph = graph_at(&rust);
-        assert_eq!(graph.language, Language::Rust);
-        assert_eq!(graph.files, 1);
-        assert_eq!(
-            graph.of(1).map(|r| (r.edited, r.downstream)),
-            Some((1, None))
-        );
     }
 
     #[test]

@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::fork::BranchOutcome;
 use crate::items;
-use crate::leanitems;
 use crate::manifest::{self, Bump};
 use crate::model::{ChangedFile, FileStatus};
 
@@ -1107,9 +1106,8 @@ impl WorkClone {
     }
 
     /// Reads the diff into `files`: for each file, a fingerprint of its
-    /// change; for each Rust or Lean file, also the items it changes and
-    /// adds; and for each Rust file, the cfg predicates in its changed
-    /// lines.
+    /// change; and for each Rust file, also the items it changes and adds,
+    /// and the cfg predicates in its changed lines.
     fn read_patch(&self, base: &str, head: &str, files: &mut [FileFacts]) -> Result<()> {
         let out = self.git(&[
             "diff",
@@ -1169,7 +1167,7 @@ impl WorkClone {
             }
         }
 
-        // Read both sides of each changed Rust or Lean file with one git
+        // Read both sides of each changed Rust file with one git
         // call. A path containing a newline can't be requested, and one
         // decoded lossily isn't the real path, so those files are left
         // unparsed. Both sides are parsed in the language of the file's new
@@ -1364,17 +1362,10 @@ pub const FACTS_VERSION: i64 = 10;
 /// file doesn't parse.
 type Parser = fn(&str) -> Option<Vec<items::ItemSpan>>;
 
-/// The parser for the items of a file at `path`, if there is one. A Rust
-/// file is parsed, which may fail; a Lean file's declarations are found
-/// from where their commands start, which can't fail.
+/// The parser for the items of a file at `path`, if there is one: a Rust
+/// file is parsed, which may fail.
 fn items_of(path: &str) -> Option<Parser> {
-    if path.ends_with(".rs") {
-        Some(items::items)
-    } else if path.ends_with(".lean") {
-        Some(|source| Some(leanitems::items(source)))
-    } else {
-        None
-    }
+    path.ends_with(".rs").then_some(items::items as Parser)
 }
 
 /// Every path in a commit's tree, files and directories, with what
@@ -1757,14 +1748,14 @@ pub struct FileFacts {
     pub path: String,
     /// Where a renamed file came from.
     pub old_path: Option<String>,
-    /// Rust and Lean: the items (see [`items`] and [`leanitems`]) whose
-    /// lines the diff adds or removes.
+    /// Rust only: the items (see [`items`]) whose lines the diff adds or
+    /// removes.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub items: BTreeSet<String>,
-    /// Rust and Lean: of `items`, those the base version lacks.
+    /// Rust only: of `items`, those the base version lacks.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub added_items: BTreeSet<String>,
-    /// Rust and Lean: one side doesn't parse, or its path can't be
+    /// Rust only: one side doesn't parse, or its path can't be
     /// requested from git, so `items` is empty.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unparsed: bool,
@@ -2781,57 +2772,6 @@ pub fn gone() {}
         );
         assert_eq!(file.added_items, set(&["<Softmax as CustomOp1>::bwd"]));
         assert!(!file.unparsed && file.change.is_some());
-    }
-
-    #[test]
-    fn a_lean_files_declarations_are_read_from_both_sides_of_the_diff() {
-        use testing::{commit, git, write};
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("source");
-        std::fs::create_dir_all(&root).unwrap();
-        git(&root, &["init", "-q", "-b", "main"]);
-        let before = "import Mathlib.Order.Basic
-
-namespace Nat
-
-/-- Kept. -/
-theorem kept : 1 = 1 := rfl
-
-theorem edited : 2 = 2 := by
-  rfl
-
-theorem gone : 3 = 3 := rfl
-
-end Nat
-";
-        write(&root, "Mathlib/Foo.lean", before);
-        // A renamed file is read on both sides in the language of its new
-        // path.
-        let old = "def moved : Nat := 0\ndef stays : Nat := 1\n";
-        write(&root, "Mathlib/Old.txt", old);
-        let main = commit(&root, "base");
-        git(&root, &["checkout", "-q", "-b", "pr"]);
-        let after = before.replace("  rfl\n", "  simp\n").replace(
-            "theorem gone : 3 = 3 := rfl\n",
-            "lemma added : 4 = 4 := rfl\n",
-        );
-        write(&root, "Mathlib/Foo.lean", &after);
-        std::fs::remove_file(root.join("Mathlib/Old.txt")).unwrap();
-        write(&root, "Mathlib/New.lean", &old.replace(":= 0", ":= 2"));
-        let head = commit(&root, "edit");
-        let work = WorkClone::open(&dir.path().join("work.git"), &root).unwrap();
-        let facts = work.facts(1, &head, &main).unwrap().unwrap();
-        let file = |path: &str| facts.files.iter().find(|f| f.path == path).unwrap();
-        let set = |items: &[&str]| items.iter().map(|i| i.to_string()).collect::<BTreeSet<_>>();
-        let foo = file("Mathlib/Foo.lean");
-        assert_eq!(foo.items, set(&["Nat.added", "Nat.edited", "Nat.gone"]));
-        assert_eq!(foo.added_items, set(&["Nat.added"]));
-        assert!(!foo.unparsed && foo.cfgs.is_empty());
-        let new = file("Mathlib/New.lean");
-        assert_eq!(new.old_path.as_deref(), Some("Mathlib/Old.txt"));
-        assert!(!new.unparsed);
-        assert_eq!(new.items, set(&["moved"]));
-        assert!(new.added_items.is_empty());
     }
 
     #[test]

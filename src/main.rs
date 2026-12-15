@@ -673,7 +673,7 @@ fn build_report(
     .unwrap_or_else(|error| repeats::Repeats::failed(format!("{error:#}")));
     // Reach by file works without the code graph, so a failure to build
     // the graph is a warning too.
-    let graph = codegraph::read(&work, &commit, &classifier, &scorer, &gathered.facts)
+    let graph = codegraph::read(&work, &commit, &classifier, &gathered.facts)
         .unwrap_or_else(|error| codegraph::CodeGraph::failed(format!("{error:#}")));
     let mut report = Report::build(&Inputs {
         repo: &repo,
@@ -1131,7 +1131,7 @@ fn record_facts(
         &config.repeats,
         &gathered.facts,
     )?;
-    let graph = codegraph::read(&work, &commit, &classifier, &scorer, &gathered.facts)?;
+    let graph = codegraph::read(&work, &commit, &classifier, &gathered.facts)?;
     let recorded = GitFixture {
         repository: repo,
         rev: commit,

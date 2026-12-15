@@ -11,7 +11,7 @@ use std::path::Path;
 
 use contribution_impact_ranking::claims;
 use contribution_impact_ranking::classify::Classifier;
-use contribution_impact_ranking::codegraph::{CodeGraph, Language, Radius};
+use contribution_impact_ranking::codegraph::CodeGraph;
 use contribution_impact_ranking::config::Config;
 use contribution_impact_ranking::fixtures::{Fixture, GitFixture, to_ascii_json};
 use contribution_impact_ranking::fork;
@@ -948,92 +948,6 @@ fn every_format_shows_the_end_points_whose_code_uses_what_a_change_edits() {
         ["RotaryEmbedding::apply", "QuantizedAttention::forward"]
     );
     assert!(pr.reach["models"].reached.is_empty());
-}
-
-#[test]
-fn a_module_graph_counts_the_modules_downstream_of_a_change() {
-    // Candle's graph relabeled as Lean's: its items then stand for
-    // modules, and each change's radius counts the modules that import what
-    // it edits.
-    let (report, views) = built_editing(&[], &candle_config(), |_, git| {
-        git.graph.language = Language::Lean;
-        if git.graph.of(3458).is_none() {
-            git.graph.changes.push(Radius {
-                number: 3458,
-                ..Default::default()
-            });
-        }
-        for radius in &mut git.graph.changes {
-            radius.downstream = Some(match radius.number {
-                3666 => 412,
-                3458 => 1,
-                _ => 0,
-            });
-        }
-    });
-    assert_eq!(report.change(3666).unwrap().downstream, Some(412));
-    let models = report.endpoints["models"];
-    let examples = report.endpoints["examples"];
-    let radius = format!("examples 2/{examples}, models 2/{models}; 412 modules downstream");
-    let text = report::text(&report);
-    assert!(
-        text.contains(&format!("       blast radius: {radius}\n")),
-        "{text}"
-    );
-    assert!(text.contains("module graph: 11180 modules, "));
-    assert!(text.contains("reached through imports, out of the kind's total, and the modules"));
-    let csv = report::csv(&report);
-    let mut lines = csv.lines();
-    let header = fields(lines.next().unwrap());
-    let at = |name: &str| header.iter().position(|h| h == name).unwrap();
-    let records: Vec<Vec<String>> = lines.map(fields).collect();
-    let record = |number: &str| records.iter().find(|r| r[at("number")] == number).unwrap();
-    assert_eq!(record("3666")[at("radius")], radius);
-    // #3458 reaches no end point, but one module imports what it edits; a
-    // change with no modules downstream shows an empty radius.
-    assert_eq!(record("3458")[at("radius")], "1 module downstream");
-    let none = report
-        .changes
-        .iter()
-        .find(|c| c.downstream == Some(0) && c.reach.values().all(|t| t.reached.is_empty()))
-        .unwrap();
-    assert_eq!(record(&none.number.to_string())[at("radius")], "");
-    let html = report::html(&report, &views).unwrap();
-    assert!(row(&html, 3666).contains(&format!(
-        "<small class=\"note\"><a href=\"#tab=reach&amp;pr=3666\">blast radius</a>: {radius}</small>"
-    )));
-    assert!(html.contains("from the graph of the 11180 modules at the revision"));
-    assert!(!html.contains("from a graph of the 11180 items"));
-    // The tab and the glossary describe reach through imports, not code.
-    assert!(html.contains("~ those it edits, and &gt; those that import it"));
-    assert!(html.contains("those whose modules import a module it edits"));
-    assert!(html.contains("the toolchain, the lakefile or the package manifest"));
-    assert!(!html.contains("whose code uses code it edits"));
-    assert!(
-        html.contains("Overlapping pull requests change the same declarations, so merging one")
-    );
-    // The reach map's data gives the language and the downstream count.
-    assert_eq!(views.language, Language::Lean);
-    assert_eq!(views.prs[&3666].downstream, Some(412));
-    let json = views.script_json().unwrap();
-    assert!(json.contains("\"language\":\"lean\""));
-    assert!(json.contains("\"downstream\":412"));
-    // With Rust's graph, the report mentions neither imports nor modules
-    // downstream.
-    let (rust, rust_views) = built(&[]);
-    assert!(rust.changes.iter().all(|c| c.downstream.is_none()));
-    assert!(!report::csv(&rust).contains("downstream"));
-    let html = report::html(&rust, &rust_views).unwrap();
-    assert!(html.contains("~ those it edits, and &gt; those that use its code"));
-    assert!(html.contains("those whose code uses code it edits"));
-    assert!(!html.contains("import a module it edits"));
-    assert!(
-        html.contains(
-            "Overlapping pull requests change the same functions or types, so merging one"
-        )
-    );
-    let json = rust_views.script_json().unwrap();
-    assert!(json.contains("\"language\":\"rust\"") && !json.contains("\"downstream\""));
 }
 
 #[test]
@@ -3774,12 +3688,12 @@ fn the_page_uses_the_targets_own_kinds_of_end_point() {
         assert!(!html.contains(candle), "{candle}");
     }
     // Kinds of end point are named as the target's config names them.
-    let mut lean = report;
-    lean.endpoints = [("areas".to_string(), 40)].into();
-    let html = report::html(&lean, &views).unwrap();
-    assert!(html.contains("The code's end points (areas) by directory"));
-    lean.endpoints.clear();
-    let html = report::html(&lean, &views).unwrap();
+    let mut other = report;
+    other.endpoints = [("bindings".to_string(), 3)].into();
+    let html = report::html(&other, &views).unwrap();
+    assert!(html.contains("The code's end points (bindings) by directory"));
+    other.endpoints.clear();
+    let html = report::html(&other, &views).unwrap();
     assert!(html.contains("The code's end points by directory"));
 }
 

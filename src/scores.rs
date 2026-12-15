@@ -82,8 +82,8 @@ impl OwnLines {
         if let Some(stack) = stack {
             // Summing the lines of its own commits counts a line changed
             // twice as two lines, and a long-lived branch that reworks a
-            // file does that a lot: on Mathlib's stacks, the sum is often
-            // several times what their diffs change. The diff counts each
+            // file does that a lot: the sum can be several times what its
+            // diff changes. The diff counts each
             // line once, but also contains the work of the bases, so each
             // file counts the smaller of the two. A file that the diff
             // doesn't list was changed and changed back by the commits,

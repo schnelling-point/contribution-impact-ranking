@@ -95,9 +95,9 @@ pub fn stacks_of(facts: &[&Facts], declared: &DeclaredBases) -> Vec<Stack> {
 ///
 /// A change declared to be built on another is stacked on it even when the
 /// commits alone wouldn't make it so: when the two contain each other's
-/// commits, or share none. Mathlib's #46356 depends on #45721, and
-/// contains all but one of its commits along with a few of its own, so by
-/// commits alone the two only share history. A declaration is ignored when
+/// commits, or share none. A change that contains all but one of its
+/// base's commits, along with a few of its own, only shares history with
+/// it by commits alone. A declaration is ignored when
 /// it refers to a change not in `facts`, when the commits contradict it,
 /// or when it would close a cycle. Declarations are read in order of the
 /// declaring change's number, so in a cycle, the one read last is ignored.

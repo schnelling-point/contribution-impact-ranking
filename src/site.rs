@@ -263,13 +263,13 @@ mod tests {
              [fork.sandbox]\nimage = \"rust:1\"\n[[fork.steps]]\nname = \"check\"\n\
              run = [\"cargo\", \"check\"]",
         );
-        let lean = toml(
+        let tokenizers = toml(
             dir.path(),
-            "lean.toml",
-            "owner = \"leanprover\"\nname = \"lean4\"\nbranch = \"master\"",
+            "tokenizers.toml",
+            "owner = \"huggingface\"\nname = \"tokenizers\"\nbranch = \"next\"",
             "",
         );
-        let found = targets(&[candle.clone(), lean.clone()]).unwrap();
+        let found = targets(&[candle.clone(), tokenizers.clone()]).unwrap();
         assert_eq!(
             found,
             [
@@ -282,10 +282,10 @@ mod tests {
                     lanes: vec!["fast".into(), "standard".into(), "careful".into()],
                 },
                 Target {
-                    target: lean.display().to_string(),
-                    slug: "leanprover-lean4".into(),
-                    repository: "leanprover/lean4".into(),
-                    branch: "master".into(),
+                    target: tokenizers.display().to_string(),
+                    slug: "huggingface-tokenizers".into(),
+                    repository: "huggingface/tokenizers".into(),
+                    branch: "next".into(),
                     board: String::new(),
                     lanes: Vec::new(),
                 },
@@ -293,7 +293,10 @@ mod tests {
         );
         // Serialized as the workflow's matrix reads them.
         let json = serde_json::to_string(&found[1]).unwrap();
-        assert!(json.contains("\"slug\":\"leanprover-lean4\""), "{json}");
+        assert!(
+            json.contains("\"slug\":\"huggingface-tokenizers\""),
+            "{json}"
+        );
         assert!(json.contains("\"board\":\"\""), "{json}");
         assert!(json.contains("\"lanes\":[]"), "{json}");
         // Steps without a sandbox aren't built in the workflow.
@@ -349,10 +352,8 @@ mod tests {
             candle.board,
             "https://github.com/users/DrJesseGlass/projects/2"
         );
-        // Candle's picks are built in a sandbox; those of targets without
-        // steps aren't built.
+        // Candle's picks are built in a sandbox.
         assert_eq!(candle.lanes, ["fast", "standard", "careful"]);
-        assert!(found.iter().any(|t| t.lanes.is_empty()));
     }
 
     fn target(slug: &str, repository: &str) -> Target {
@@ -384,12 +385,15 @@ mod tests {
                 "synced_at": "2026-12-08T05:30:00Z", "changes": [1, 2], "issues": [],
                 "open_issues": 1}"#,
         );
-        report(&reports, "o-lean", "not json");
-        let both = [target("o-candle", "o/candle"), target("o-lean", "o/<lean>")];
+        report(&reports, "o-tokenizers", "not json");
+        let both = [
+            target("o-candle", "o/candle"),
+            target("o-tokenizers", "o/<tokenizers>"),
+        ];
         build(&both, &reports, &out).unwrap();
         assert_eq!(
-            std::fs::read_to_string(out.join("o-lean/index.html")).unwrap(),
-            "<p>o-lean</p>"
+            std::fs::read_to_string(out.join("o-tokenizers/index.html")).unwrap(),
+            "<p>o-tokenizers</p>"
         );
         assert!(out.join("o-candle/report.json").is_file());
         let page = std::fs::read_to_string(out.join("index.html")).unwrap();
@@ -398,7 +402,7 @@ mod tests {
              2026-12-08, compared with origin/main (27c71477232e)</small></li>"
         ));
         // A report whose JSON can't be read is listed without a summary.
-        assert!(page.contains("<li><a href=\"o-lean/\">o/&lt;lean&gt;</a></li>"));
+        assert!(page.contains("<li><a href=\"o-tokenizers/\">o/&lt;tokenizers&gt;</a></li>"));
         assert!(page.is_ascii());
     }
 

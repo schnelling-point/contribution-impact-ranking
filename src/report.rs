@@ -186,10 +186,6 @@ pub struct ChangeReport {
     /// For each kind, the end points it adds and edits, and those it
     /// reaches through references to the code it edits.
     pub reach: BTreeMap<String, TouchedEndPoints>,
-    /// Lean only: how many modules import the ones it edits, directly or
-    /// indirectly ([`crate::codegraph::Radius::downstream`]).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub downstream: Option<usize>,
     /// Changed files that are in no end point.
     pub shared_files: Vec<String>,
     pub size: Size,
@@ -751,7 +747,6 @@ impl Report {
                 machines,
                 topics: change_topics,
                 reach,
-                downstream: radius.and_then(|r| r.downstream),
                 shared_files: classification.reach.shared.clone(),
                 size,
                 own_commits: own.own_commits,
@@ -1154,7 +1149,7 @@ pub fn warnings(gathered: &LocalFacts, rev: &str) -> Vec<String> {
     let unparsed = gathered.unparsed();
     if !unparsed.is_empty() {
         warnings.push(format!(
-            "{}: a changed Rust or Lean file could not be parsed, so its items are not compared",
+            "{}: a changed Rust file could not be parsed, so its items are not compared",
             numbered(&unparsed)
         ));
     }

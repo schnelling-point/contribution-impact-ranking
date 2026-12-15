@@ -1,17 +1,15 @@
 # contribution-impact-ranking
 
-Ranks the open pull requests of a GitHub repository by impact, and links them
-to the issues they fix, so maintainers can review in order of risk and value
-rather than age.
+Ranks the open pull requests of a Rust repository on GitHub by impact, and
+links them to the issues they fix, so maintainers can review in order of risk
+and value rather than age.
 
 For each open pull request it works out:
 
 - **Reach.** Which end points a pull request adds or edits, and which others
-  depend on the code it edits. In a Rust project the end points are models,
-  backends and examples, and one depends on a change when its code refers to
-  what changed, directly or through other code. In a Lean project they are
-  areas of the library, and one depends on a change when its modules import
-  the changed files. The end points a pull request edits, plus those that
+  depend on the code it edits. In Candle the end points are models, backends
+  and examples, and one depends on a change when its code refers to what
+  changed, directly or through other code. The end points a pull request edits, plus those that
   depend on them, are its blast radius. Reach shows how far a mistake could
   spread, but it doesn't set the lane.
 - **Value.** Thumbs-up reactions on the pull request and on the open issues
@@ -21,7 +19,7 @@ For each open pull request it works out:
   was tested on, benchmarks and tests is shown as the author's claim; it
   doesn't change the order.
 - **Relations to other open work.** Duplicates, pull requests that edit the
-  same functions or declarations, merge conflicts between open pull
+  same functions or types, merge conflicts between open pull
   requests, stacked series, and the issues each one fixes.
 - **Review order.** Each pull request goes into a lane by a risk tier based
   on what it edits: fast, standard or careful, plus a waiting lane for drafts
@@ -39,10 +37,10 @@ beside it; the details, the graphs and a "How to read this page" section
 are a click away. Reports for the current targets are rebuilt daily:
 <https://schnelling-point.github.io/contribution-impact-ranking/>.
 
-Current targets are [huggingface/candle](https://github.com/huggingface/candle)
-(Rust) and
-[leanprover-community/mathlib4](https://github.com/leanprover-community/mathlib4)
-(Lean). Everything specific to a repository lives in its TOML file under
+The project covers Hugging Face's Rust repositories. The current target is
+[huggingface/candle](https://github.com/huggingface/candle); tokenizers,
+text-embeddings-inference, safetensors, xet-core and hf-hub are planned (see
+[the roadmap](docs/roadmap.md)). Everything specific to a repository lives in its TOML file under
 `targets/`; the code has no knowledge of any particular project.
 
 ## Requirements
@@ -123,11 +121,11 @@ unless the target's config allows it.
 ## Adding a target
 
 Add a TOML file to `targets/`. It names the repository and branch, the end
-points that reach is counted in (Candle's models and backends, Mathlib's
-areas), path rules for change types, topics, lane settings, ranking
+points that reach is counted in (Candle's models, backends and
+examples), path rules for change types, topics, lane settings, ranking
 weights, and optionally the rules for fixes and the hardware names that
-descriptions are searched for. The two existing files are commented
-examples. Validate a new one with:
+descriptions are searched for. Candle's file is a commented example.
+Validate a new one with:
 
 ```sh
 cargo run -- check-config targets/<owner>-<name>.toml --repo <clone> --rev origin/main
@@ -167,7 +165,7 @@ to #3668, and #4059, one of the five backward-pass pull requests.
 | Document | Contents |
 |---|---|
 | [docs/design.md](docs/design.md) | The model, scoring, review order and architecture |
-| [docs/roadmap.md](docs/roadmap.md) | Planned work: Lean, forks, other languages, benchmarks |
+| [docs/roadmap.md](docs/roadmap.md) | Planned work: Hugging Face's Rust repositories, forks, benchmarks |
 | [docs/research/prior-art.md](docs/research/prior-art.md) | How nixpkgs, Rust, Kubernetes, Linux, llama.cpp, VS Code and others handle review backlogs |
 | [docs/research/candle-snapshot-2026-11-25.md](docs/research/candle-snapshot-2026-11-25.md) | Evidence from Candle's open backlog: duplicate clusters, stacks, reach, votes |
 

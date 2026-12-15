@@ -951,7 +951,7 @@ mod tests {
         let root = dir.path().join("source");
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
-        // A list that most changes add a line to, like Mathlib.lean.
+        // A list that most changes add a line to, like a crate's mod.rs.
         let list: Vec<String> = (1..=30).map(|n| format!("import {n}")).collect();
         let listed = |edits: &[(usize, &str)]| -> String {
             let mut out = String::new();

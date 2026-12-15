@@ -105,7 +105,7 @@ impl LocalFacts {
         self.merges_into.get(&number).map(String::as_str)
     }
 
-    /// Changes with a Rust or Lean file whose items couldn't be read, so
+    /// Changes with a Rust file whose items couldn't be read, so
     /// they can't be compared in that file.
     pub fn unparsed(&self) -> Vec<u64> {
         let unparsed = |facts: &&Facts| facts.files.iter().any(|file| file.unparsed);

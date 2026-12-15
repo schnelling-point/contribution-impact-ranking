@@ -116,9 +116,9 @@ jobs:
     name: report ${{ matrix.target.slug }}
     needs: build
     runs-on: ubuntu-latest
-    # A first run with nothing cached is slow for a large target: Mathlib's
-    # snapshot and first report, which fetches every head, take about half
-    # an hour. A day's run then takes a few minutes. The Report step has a
+    # A first run with nothing cached is slow for a large target: its
+    # snapshot and first report fetch every head, which can take half an
+    # hour. A day's run then takes a few minutes. The Report step has a
     # timeout of its own within this one.
     timeout-minutes: 150
     strategy:
