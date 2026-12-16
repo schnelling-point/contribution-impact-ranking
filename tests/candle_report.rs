@@ -24,7 +24,7 @@ use contribution_impact_ranking::relations::{self, Related, Relation, Relations}
 use contribution_impact_ranking::repeats::{ChangeCopies, Cut, FamilyRef, Repeats, Replaced};
 use contribution_impact_ranking::repo::{Branch, BranchCommit, Tree, WorkClone};
 use contribution_impact_ranking::report::{
-    self, BumpReport, BumpedDependency, Inputs, Report, TopicCount,
+    self, Alike, BumpReport, BumpedDependency, Inputs, Report, TopicCount,
 };
 use contribution_impact_ranking::scores::{Scorer, Tier};
 use contribution_impact_ranking::severity::Severity;
@@ -364,6 +364,121 @@ fn issues_list_the_pull_requests_that_fix_them() {
     assert!(right.contains(&format!("<p>{} Add experimental wgpu backend", link(3379))));
     assert!(right.contains("says so in its description"));
     assert!(row(&html, 3379).contains(">#344 +37 (body)</a>"));
+}
+
+#[test]
+fn issues_with_no_fix_are_listed_most_wanted_first() {
+    let (report, views) = views();
+    // Every open issue either has a fix among the open pull requests or is
+    // unclaimed, never both.
+    let fixed: BTreeSet<u64> = report.issues.iter().map(|i| i.number).collect();
+    let unclaimed: Vec<u64> = report.unclaimed.iter().map(|i| i.number).collect();
+    assert_eq!(fixed.len() + unclaimed.len(), report.open_issues);
+    assert!(unclaimed.iter().all(|n| !fixed.contains(n)));
+    // #346 (AMD support, 60 thumbs-up), #1177 (the model wishlist, 9 and
+    // 109 comments) and #2609 (wav2vec2, 8) have no pull request, and come
+    // by thumbs-up.
+    assert_eq!(unclaimed, [346, 1177, 2609]);
+    let wishlist = &report.unclaimed[1];
+    assert_eq!((wishlist.votes, wishlist.comments), (9, 109));
+    assert_eq!(wishlist.labels, ["help wanted"]);
+    assert!(wishlist.mentioned_by.is_empty() && wishlist.alike.is_empty());
+
+    let html = report::html(&report, &views).unwrap();
+    // The tab is in the bar with its count, and its section says the same.
+    assert!(
+        html.contains("<a href=\"#unclaimed\">Unclaimed issues <span class=\"count\">3</span></a>")
+    );
+    assert!(html.contains("<h2>Open issues with no fix: <span class=\"shown\">3</span></h2>"));
+    assert_eq!(report.open_issues, 9);
+    assert!(html.contains("In all, 3 of the 9 open issues have no fix waiting; 3 have thumbs-up"));
+    let start = html.find("<section id=\"unclaimed\"").unwrap();
+    let section = &html[start..start + html[start..].find("</section>").unwrap()];
+    let rows: Vec<u64> = section
+        .split("<tr id=\"issue-")
+        .skip(1)
+        .map(|row| row[..row.find('"').unwrap()].parse().unwrap())
+        .collect();
+    assert_eq!(rows, unclaimed);
+    // Each row carries what the columns sort by, and says who opened it,
+    // when, and its labels.
+    assert!(section.contains("data-order=\"1\" data-votes=\"9\" data-comments=\"109\""));
+    assert!(section.contains("opened 3 years ago by LaurentMazare &middot; help wanted"));
+    assert!(section.contains("<time datetime=\"2023-10-25\">2023-10-25</time>"));
+    // The overview counts them and lists the first few, by thumbs-up.
+    assert!(html.contains(
+        "<a href=\"#unclaimed\">3 open issues</a> have no fix in any open pull request; 3 of \
+         them have thumbs-up</li>"
+    ));
+    let wanted = &html[html.find("Wanted, with no fix").unwrap()..];
+    let wanted = &wanted[..wanted.find("</ul>").unwrap()];
+    let listed: Vec<u64> = wanted
+        .split("<a class=\"title\" href=\"#issue-")
+        .skip(1)
+        .map(|a| a[..a.find('"').unwrap()].parse().unwrap())
+        .collect();
+    assert_eq!(listed, unclaimed);
+    assert!(wanted.contains("60 thumbs-up &#xb7; 28 comments"));
+    // The topics table counts unclaimed issues apart from those with a fix.
+    assert!(html.contains("<th scope=\"col\">Unclaimed issues</th>"));
+    let wished: usize =
+        report.topics.iter().map(|t| t.unclaimed).sum::<usize>() + report.no_topic.unclaimed;
+    assert!(wished >= unclaimed.len());
+    // The JSON and the CSV carry the same list, in the same order.
+    let json: serde_json::Value = serde_json::from_str(&report.json().unwrap()).unwrap();
+    let numbers: Vec<u64> = json["unclaimed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers, unclaimed);
+    let csv = report::unclaimed_csv(&report);
+    let mut lines = csv.split("\r\n");
+    let header = fields(lines.next().unwrap());
+    assert_eq!(&header[..3], ["number", "title", "url"]);
+    assert_eq!(header.len(), 12);
+    let from_csv: Vec<Vec<String>> = lines.filter(|l| !l.is_empty()).map(fields).collect();
+    assert!(from_csv.iter().all(|row| row.len() == header.len()));
+    let csv_numbers: Vec<&str> = from_csv.iter().map(|row| row[0].as_str()).collect();
+    assert_eq!(csv_numbers, ["346", "1177", "2609"]);
+    assert_eq!(from_csv[1][6..9], ["9", "109", "help wanted"]);
+}
+
+#[test]
+fn an_unclaimed_issue_names_what_mentions_it_and_what_its_title_is_like() {
+    // #3458 comes to mention wav2vec2's issue without fixing it, and
+    // #2609's title becomes like #3985's, which #4110 fixes.
+    let (report, views) = built_editing(&[], &candle_config(), |items, _| {
+        let pr = items.iter_mut().find(|i| i.number == 3458).unwrap();
+        pr.body
+            .push_str("\n\nRelated to #2609, which this doesn't close.");
+        let issue = items.iter_mut().find(|i| i.number == 2609).unwrap();
+        issue.title = "wav2vec2 accelerator device support".into();
+    });
+    let issue = report.unclaimed.iter().find(|i| i.number == 2609).unwrap();
+    assert_eq!(issue.mentioned_by, [3458]);
+    assert_eq!(
+        issue.alike,
+        [Alike {
+            number: 3985,
+            words: vec!["accelerator".into(), "device".into()],
+            fixed: true,
+        }]
+    );
+    // A mention is not a fix: #2609 stays unclaimed and #3458 inherits
+    // nothing from it.
+    assert!(report.issues.iter().all(|i| i.number != 2609));
+    assert!(report.change(3458).unwrap().votes.through.is_empty());
+    let html = report::html(&report, &views).unwrap();
+    let row = &html[html.find("<tr id=\"issue-2609\"").unwrap()..];
+    let row = &row[..row.find("</tr>").unwrap()];
+    assert!(row.contains("mentioned, not fixed, by <a href=\"#pr-3458\">#3458</a>"));
+    assert!(row.contains(
+        "title like <a href=\"#issue-3985\">#3985</a> (accelerator, device), which has a fix \
+         waiting"
+    ));
+    assert!(html.contains("1 is mentioned by an open pull request, and 1 has a title like"));
 }
 
 #[test]
@@ -1687,6 +1802,7 @@ fn the_page_opens_on_the_first_reviews_then_the_topics() {
         name: "wishes".into(),
         changes: 0,
         issues: 2,
+        unclaimed: 0,
     });
     let html = report::html(&report, &views).unwrap();
     // The page has these tabs, in this order, each with its own section.
@@ -1703,6 +1819,7 @@ fn the_page_opens_on_the_first_reviews_then_the_topics() {
             "review",
             "together",
             "reach",
+            "unclaimed",
             "checks",
             "graph",
             "duplicates",

@@ -1012,6 +1012,7 @@ fn write_report(
     let files = [
         ("index.html", report::html(&report, &views)?),
         ("report.csv", report::csv(&report)),
+        ("unclaimed.csv", report::unclaimed_csv(&report)),
         ("report.json", report.json()?),
     ];
     for (name, text) in &files {

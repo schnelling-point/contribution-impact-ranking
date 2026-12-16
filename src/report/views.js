@@ -517,7 +517,8 @@
     note.hidden = !t;
     if (t) {
       note.replaceChildren('Topic ', h('b', {}, t.name), ': ', t.changes + ' of ' + NUMBERS.length + ' pull requests, ' +
-        t.issues + ' of ' + Object.keys(V.issues).length + ' issues. ',
+        t.issues + ' of ' + Object.keys(V.issues).length + ' issues with a fix, ' +
+        (t.unclaimed || 0) + ' of ' + (V.unclaimed || 0) + ' unclaimed. ',
       h('button', { type: 'button', class: 'link', onclick: () => setTopic(null) }, 'Show all topics'));
     }
   }
@@ -745,6 +746,29 @@
     if (!plan || !box) return;
     box.replaceChildren();
     add(box, [planDiagram(plan)]);
+  }
+
+  // Tables whose columns sort (the unclaimed issues): a heading's button
+  // orders the rows by that column, high first, and pressed again, low
+  // first. Rows keep their written order as the tie-break.
+  for (const table of document.querySelectorAll('table.sortable')) {
+    const body = table.tBodies[0];
+    const heads = [...table.querySelectorAll('th[data-key]')];
+    for (const th of heads) {
+      const button = th.querySelector('button.sort');
+      if (!button) continue;
+      button.addEventListener('click', () => {
+        const key = th.dataset.key;
+        const dir = th.getAttribute('aria-sort') === 'descending' ? 1 : -1;
+        for (const other of heads) {
+          other.setAttribute('aria-sort', other === th ? (dir < 0 ? 'descending' : 'ascending') : 'none');
+          other.querySelector('.arrow').textContent = other === th ? (dir < 0 ? ' \u2193' : ' \u2191') : '';
+        }
+        const rows = [...body.rows];
+        rows.sort((a, b) => (Number(a.dataset[key]) - Number(b.dataset[key])) * dir || Number(a.dataset.order) - Number(b.dataset.order));
+        body.append(...rows);
+      });
+    }
   }
 
   // Tabs and topic links keep the chosen PR, and links to another view

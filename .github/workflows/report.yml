@@ -626,7 +626,7 @@ jobs:
               rm -rf "kept/$slug"
               mkdir -p "kept/$slug"
               got=true
-              for file in index.html report.csv report.json; do
+              for file in index.html report.csv unclaimed.csv report.json; do
                 curl -fsSL --retry 3 "${site%/}/$slug/$file" -o "kept/$slug/$file" || got=false
               done
               if [ "$got" = "true" ]; then

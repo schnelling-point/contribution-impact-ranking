@@ -493,7 +493,8 @@ a GitHub App can post one (stage 2 of the
 
 ## The report page
 
-`report` writes `index.html`, `report.csv` and `report.json`. The page
+`report` writes `index.html`, `report.csv`, `unclaimed.csv` and
+`report.json`. The page
 answers one question first: what to review next, and why. It opens on a
 card with the repository's name and how many pull requests are open,
 split into those waiting for review and those waiting on their authors or
@@ -516,6 +517,7 @@ behind a button.
 | Review order | One lane at a time, a row per pull request |
 | Merge together | A merge plan for each review lane and each topic with two or more pull requests, and how each built, if it was built |
 | Reach map | View 4 |
+| Unclaimed issues | Open issues that no open pull request fixes, the most wanted first, with what mentions them and what their titles are like |
 | Checks | Each check with the pull requests that break it, in review order |
 | Work graph | View 1 below |
 | Duplicates | View 2, and every cluster with its evidence |
@@ -586,6 +588,23 @@ One pull request can also fix issues that are different problems. So "fixes
 worth. A problem's fixes are listed smallest first, by effective size; when
 some lines count for less than source, the raw line counts come too, since
 "0 lines" alone would hide a vendored kernel update.
+
+**Unclaimed issues.** An open issue that no open pull request fixes is
+unclaimed. Fixes are found the same way as for the Issues tab: closing
+references from the source, and "fixes #N" in a title, description or
+commit headline. GitHub's search for issues with no linked pull request
+sees only the first kind, so the tab lists issues that search misses. The
+list is ordered by what people want: thumbs-up, then comments, then the
+oldest first, and each column sorts. Each row gives who opened it and
+when, its labels and topics, the open pull requests that mention it
+without fixing it (so a reader can see what already touches it), and the
+open issues whose titles share two or more rare words with it, which may
+report the same thing; when one of those has a fix waiting, that fix may
+close both. The overview lists the first few under "Wanted, with no fix",
+and `unclaimed.csv` beside the page has every row. The topic filter
+applies, by the issue's own topics, and the topics table counts unclaimed
+issues apart from those with a fix. Nothing here is fetched beyond what
+the snapshot already holds.
 
 **Dependency bumps.** Two pull requests that bump a dependency in the same
 manifest change the same line, so one is merged and the others are rebased

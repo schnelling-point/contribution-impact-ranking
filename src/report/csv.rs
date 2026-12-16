@@ -178,6 +178,64 @@ fn record(out: &mut String, fields: impl IntoIterator<Item = String>) {
     out.push_str("\r\n");
 }
 
+/// The unclaimed issues as CSV, most wanted first: one row per open issue
+/// that no open change fixes, with the open changes that mention it and
+/// the open issues its title is like.
+pub fn unclaimed_csv(report: &Report) -> String {
+    let mut out = String::new();
+    record(
+        &mut out,
+        [
+            "number",
+            "title",
+            "url",
+            "author",
+            "created_at",
+            "updated_at",
+            "thumbs_up",
+            "comments",
+            "labels",
+            "topics",
+            "mentioned_by",
+            "alike",
+        ]
+        .iter()
+        .map(|c| c.to_string()),
+    );
+    for issue in &report.unclaimed {
+        let alike: Vec<String> = issue
+            .alike
+            .iter()
+            .map(|a| {
+                format!(
+                    "#{} ({}{})",
+                    a.number,
+                    a.words.join(" "),
+                    if a.fixed { "; has a fix" } else { "" }
+                )
+            })
+            .collect();
+        record(
+            &mut out,
+            [
+                issue.number.to_string(),
+                issue.title.clone(),
+                issue.url.clone(),
+                issue.author.clone().unwrap_or_default(),
+                issue.created_at.to_string(),
+                issue.updated_at.to_string(),
+                issue.votes.to_string(),
+                issue.comments.to_string(),
+                issue.labels.join(", "),
+                issue.topics.join(", "),
+                numbered(&issue.mentioned_by),
+                alike.join("; "),
+            ],
+        );
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

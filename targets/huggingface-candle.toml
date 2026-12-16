@@ -427,6 +427,22 @@ machines = ["cuda", "metal", "rocm", "wgpu"]
 [[topics.gpu-backends]]
 title = '(?i)\b(cuda|metal|vulkan|webgpu|wgpu|rocm|hip|gpus?|mps|cudnn|nccl|flash.?attn|cublas|ptx|nvcc|nvidia|mtl\w*)\b'
 
+# The two GPU backends people run at home, as subtopics, so that work to
+# check on a Mac or on an NVIDIA card can be picked out: pull requests by
+# the machine their diff is specific to, issues and pull requests by what
+# their title names.
+[[topics."gpu-backends/metal"]]
+machines = ["metal"]
+
+[[topics."gpu-backends/metal"]]
+title = '(?i)\b(metal|mps|mtl\w*|apple silicon|macos|mac(book)?|m[1-5](\s*(pro|max|ultra))?)\b'
+
+[[topics."gpu-backends/cuda"]]
+machines = ["cuda"]
+
+[[topics."gpu-backends/cuda"]]
+title = '(?i)\b(cuda|cudnn|nccl|cublas|ptx|nvcc|nvidia|rtx|sm_?\d+|jetson|a100|h100|flash.?attn)\b'
+
 # By title: nearly every op change also touches candle-core/src/quantized.
 [[topics.quantization]]
 title = '(?i)quanti[sz]|\bquants?\b|gguf|ggml|\bq[2-8](_?[k0-9])?\b|qmatmul|qtensor|mmvq|dequant|ternary|turboquant|\bint[48]\b|\bf(p)?8|f8e4m3|\bk-?quants?\b|\bbitnet\b|imatrix'

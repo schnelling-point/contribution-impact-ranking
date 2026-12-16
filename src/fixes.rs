@@ -17,7 +17,7 @@
 //! issue is as often context as it is the request the change implements.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -147,6 +147,34 @@ impl Finder {
     /// claiming to fix it.
     pub fn claims(&self, item: &Item, is_issue: impl Fn(u64) -> bool) -> Vec<Fix> {
         self.found(item, is_issue, false)
+    }
+
+    /// The issues `item` mentions anywhere in its title, description or
+    /// commit headlines, fixed or not, in ascending order. An issue that
+    /// an open pull request mentions without fixing may still be the one
+    /// its author had in mind ("related to #12", "partial progress on
+    /// #12"), which a reader looking for unclaimed work wants to know.
+    pub fn mentions(&self, item: &Item, is_issue: impl Fn(u64) -> bool) -> Vec<u64> {
+        let mut numbers: BTreeSet<u64> = BTreeSet::new();
+        let body = shown(&item.body);
+        let mut texts = vec![item.title.as_str(), &body];
+        if let Some(change) = &item.change {
+            texts.extend(change.commits.iter().map(|c| c.headline.as_str()));
+            for issue in &change.closes {
+                if issue.repo.eq_ignore_ascii_case(&self.repo) {
+                    numbers.insert(issue.number);
+                }
+            }
+        }
+        for text in texts {
+            numbers.extend(
+                self.references(text)
+                    .map(|(_, _, n)| n)
+                    .filter(|n| *n != item.number && is_issue(*n)),
+            );
+        }
+        numbers.retain(|n| *n != item.number);
+        numbers.into_iter().collect()
     }
 
     /// The issues `item` fixes. With `bare_titles`, any issue its title
@@ -591,5 +619,25 @@ mod tests {
             in_body("Fixes https://github.com/O/N/issues/46 and O/n#47."),
             [46, 47]
         );
+    }
+
+    #[test]
+    fn mentions_find_every_reference_whether_or_not_it_is_fixed() {
+        let item = item(
+            "Speed up #7's path",
+            "Related to #12 and https://github.com/o/n/issues/13. Fixes #14. See also #15 (a pull \
+             request) and candle#16, which is another repository's.",
+            &["Part of #17"],
+            &[18],
+        );
+        let finder = Finder::new("o/n");
+        let is_issue = |n: u64| n != 15 && n != 16;
+        assert_eq!(finder.mentions(&item, is_issue), [7, 12, 13, 14, 17, 18]);
+        // Fixing is narrower: only #14, #17 (a keyword in a commit) and
+        // #18 (closed by the source) count, and #7 only because it is in
+        // the title.
+        let fixed: Vec<u64> = fixed(&item).into_iter().map(|(n, _)| n).collect();
+        assert!(fixed.contains(&14) && fixed.contains(&18));
+        assert!(!fixed.contains(&12));
     }
 }
