@@ -1,0 +1,502 @@
+# Target config for huggingface/tokenizers. Validate it with:
+#
+#   cargo run -- check-config targets/huggingface-tokenizers.toml \
+#       --repo ../tokenizers --rev origin/main
+#
+# targets/huggingface-candle.toml explains every setting; the comments here
+# only say why tokenizers differs.
+#
+# The Rust code is the 1.0 workspace under tokenizers/: tk-encode (models,
+# normalizers, pre-tokenizers, decoders and the pipeline), tk-train
+# (trainers), tk-serialize and tk-convert (tokenizer.json, and files written
+# by 0.x), and bitcannon (SIMD splitters for the regexes of known
+# tokenizers). Python, Node and WASM bindings sit beside it under bindings/,
+# each with its own Cargo.lock and a non-Rust side (Python stubs and tests,
+# JavaScript and TypeScript).
+
+[repository]
+owner = "huggingface"
+name = "tokenizers"
+branch = "main"
+about = "Tokenizers, Hugging Face's fast tokenizers in Rust, with Python, Node and WASM bindings."
+
+# End points. A component (a model, normalizer, pre-tokenizer, decoder or
+# trainer) is its file or directory in the Rust crates. Its wrapper in each
+# binding (bindings/python/src/components/normalizers.rs, the .pyi stubs) is
+# not the same end point: patterns can only map a path to the end point it
+# names, so a binding counts as one end point of its own.
+
+[endpoints.models]
+paths = ["tokenizers/tk-encode/src/models/*"]
+exclude = ["tokenizers/tk-encode/src/models/mod.rs"]
+
+[endpoints.trainers]
+paths = ["tokenizers/tk-train/src/trainers/*"]
+exclude = ["tokenizers/tk-train/src/trainers/mod.rs"]
+
+[endpoints.normalizers]
+paths = [
+  "tokenizers/tk-encode/src/normalizers/*",
+  "tokenizers/tk-encode/src/piece_normalizers/*",
+]
+# Registration and helpers shared by every normalizer.
+exclude = [
+  "tokenizers/tk-encode/src/normalizers/mod.rs",
+  "tokenizers/tk-encode/src/normalizers/utils.rs",
+  "tokenizers/tk-encode/src/piece_normalizers/mod.rs",
+]
+
+[endpoints.pre-tokenizers]
+paths = ["tokenizers/tk-encode/src/pre_tokenizers/*"]
+exclude = ["tokenizers/tk-encode/src/pre_tokenizers/mod.rs"]
+
+[endpoints.decoders]
+paths = ["tokenizers/tk-encode/src/decoders/*"]
+# runtime.rs runs every decoder.
+exclude = [
+  "tokenizers/tk-encode/src/decoders/mod.rs",
+  "tokenizers/tk-encode/src/decoders/runtime.rs",
+]
+
+# bitcannon's splitters, one per tokenizer family's regex (cl100k, o200k,
+# DeepSeek, ...). The family_* files are shared by several.
+[endpoints.splitters]
+paths = ["tokenizers/bitcannon/src/models/*"]
+exclude = [
+  "tokenizers/bitcannon/src/models/mod.rs",
+  "tokenizers/bitcannon/src/models/family_*",
+]
+
+# Each language binding, whatever its language. A new one (C, Java) is a new
+# end point (see `types.binding-add`).
+[endpoints.bindings]
+paths = ["bindings/*"]
+
+# Types. Commit-style prefixes ("perf(bpe):", "fix(python):") are common, so
+# titles say more here than in Candle.
+
+# Changes to existing components, with their tests.
+[[types.model-change]]
+match = "all"
+files = "existing"
+paths = [
+  "tokenizers/tk-encode/src/models/**",
+  "tokenizers/tk-train/src/trainers/**",
+]
+allow_edits = ["**/tests/**", "**/tests.rs"]
+
+[[types.component-change]]
+match = "all"
+files = "existing"
+paths = [
+  "tokenizers/tk-encode/src/normalizers/**",
+  "tokenizers/tk-encode/src/piece_normalizers/**",
+  "tokenizers/tk-encode/src/pre_tokenizers/**",
+  "tokenizers/tk-encode/src/decoders/**",
+]
+allow_edits = ["**/tests/**", "**/tests.rs"]
+
+# The pipeline every encode and decode runs through, the vocabulary and
+# added tokens, and the shared utilities (regex, padding, truncation, the
+# thread pool).
+[[types.pipeline]]
+match = "any"
+paths = [
+  "tokenizers/tk-encode/src/tokenizer/**",
+  "tokenizers/tk-encode/src/vocab/**",
+  "tokenizers/tk-encode/src/utils/**",
+  "tokenizers/tk-encode/src/lib.rs",
+  "tokenizers/tk-encode/src/parallelism.rs",
+  "tokenizers/src/**",
+]
+
+# bitcannon and the bitmaps it is generated from.
+[[types.bitcannon]]
+match = "any"
+paths = ["tokenizers/bitcannon/**", "tokenizers/bitmap_gen/**"]
+
+# A new normalizer, pre-tokenizer or decoder, with its registration, its
+# tokenizer.json form and its Python wrapper.
+[[types.component-add]]
+adds = "normalizers"
+allow_edits = [
+  "tokenizers/tk-encode/src/normalizers/mod.rs",
+  "tokenizers/tk-encode/src/piece_normalizers/mod.rs",
+  "tokenizers/tk-serialize/src/**",
+  "bindings/python/src/components/**",
+  "bindings/python/python/tokenizers/*",
+]
+
+[[types.component-add]]
+adds = "pre-tokenizers"
+allow_edits = [
+  "tokenizers/tk-encode/src/pre_tokenizers/mod.rs",
+  "tokenizers/tk-serialize/src/**",
+  "bindings/python/src/components/**",
+  "bindings/python/python/tokenizers/*",
+]
+
+[[types.component-add]]
+adds = "decoders"
+allow_edits = [
+  "tokenizers/tk-encode/src/decoders/mod.rs",
+  "tokenizers/tk-serialize/src/**",
+  "bindings/python/src/components/**",
+  "bindings/python/python/tokenizers/*",
+]
+
+[[types.splitter-add]]
+adds = "splitters"
+allow_edits = ["tokenizers/bitcannon/src/models/mod.rs"]
+
+[[types.binding-add]]
+adds = "bindings"
+
+# A change to one or more bindings and nothing in the Rust crates.
+[[types.bindings]]
+match = "all"
+paths = ["bindings/**", "**/*.md", ".github/**"]
+
+# tokenizer.json, and loading files written by 0.x: a change here can stop
+# a tokenizer on the Hub from loading, or load it differently.
+[[types.serialization]]
+match = "any"
+paths = ["tokenizers/tk-serialize/src/**", "tokenizers/tk-convert/src/**"]
+
+[[types.training]]
+match = "any"
+paths = ["tokenizers/tk-train/**"]
+
+# Speed, by title, in the code that encodes and decodes. Most say so with a
+# "perf" prefix.
+[[types.perf]]
+match = "any"
+paths = [
+  "tokenizers/tk-encode/src/**",
+  "tokenizers/tk-train/src/**",
+  "tokenizers/bitcannon/**",
+  "tokenizers/bitmap_gen/**",
+]
+title = '(?i)^\W*perf\b|optimi[sz]|faster|speed(s|ed)?[- ]?up|throughput|\bsimd\b|\brvv\b|\d(\.\d+)?\s*(x|\xD7)\b'
+
+[[types.infra]]
+match = "all"
+paths = [
+  ".github/**",
+  "**/Cargo.toml",
+  "**/Cargo.lock",
+  "**/Makefile",
+  "bindings/python/pyproject.toml",
+  "bindings/*/package.json",
+]
+
+[[types.infra]]
+match = "any"
+paths = ["**/Cargo.toml", "**/Cargo.lock"]
+title = '(?i)^bump\b|\(deps\)|^release\b'
+
+[[types.docs]]
+match = "all"
+paths = ["docs/**", "**/*.md"]
+
+# Fixes. Most of tokenizers' fixes are output that differs: from 0.23, from
+# the reference tokenizer, or from what a file says. These are wrong results
+# for whoever trained or serves a model with it.
+[fixes]
+title = '(?i)^\W*fix(\(|:|es\b|ed\b|ing\b|\b)|\b(bug|hot)?fix(es|ed|ing)?\b|^\W*(return(s|ing)?\s+(an?\s+)?errors?|reject|refuse|validate|honou?r|respect|bound|guard|handle empty|preserve|restore|keep|stabili[sz]e|widen|apply|match)\b|\binstead of (panick?ing|panics?|crash\w*|hanging)\b|\b(nans?|panic(s|king)?|crash(es)?|deadlocks?|overflow(s|ing)?|out.of.bounds|wrong|incorrect(ly)?|broken|corrupt\w*|regression)\b'
+title_not = '(?i)^\W*(feat|perf|docs?|chore|ci|release|refactor)\b|^add(s|ed)?\b'
+outside = ["**/tests", "**/benches", "**/*.md", "docs", ".github"]
+default = "wrong-results"
+
+# Text, tokens, ids, offsets or vocabularies that differ.
+[fixes.severity.wrong-results]
+title = '(?i)\b(wrong|incorrect(ly)?|silently|preserv\w*|restor\w*|keep|match(es|ing)? (0\.2\d|the)|0\.2\d|parity|differ\w*|mismatch\w*|drop(s|ped|ping)?|ignor\w*|honou?r\w*|respect\w*|leaves?|returns? the)\b'
+body = '(?i)\b(wrong|incorrect|different)( \w+){0,2} (results?|tokens?|ids?|outputs?|text|offsets|vocab\w*)\b|\b(silently|differs? from|bit.identical|round.?trip)\b'
+
+[fixes.severity.breaks]
+title = '(?i)\b(panic\w*|crash\w*|hang\w*|deadlock\w*|abort\w*|fork|leak\w*|out.of.bounds|segfault\w*|unsound|build(s|ing)?|compil(e|es|ing|ation)|wheels?|import)\b'
+body = '(?i)\b(panic\w*|crash\w*|segfault\w*|deadlock\w*|hangs?|aborts?|leak\w*|(integer|arithmetic) overflow|fail(s|ed)? to (build|compile|load|import))\b'
+
+[fixes.severity.error-handling]
+title = '(?i)\b(errors?|reject\w*|refus\w*|validat\w*|require[sd]? (an?|the)|bound(s|ed)?|check\w*|messages?)\b'
+# Not `validate` or `reject` in the body: a fix of wrong output says what
+# it now checks.
+body = '(?i)\b(return(s|ing)? an? errors? instead|instead of panick?ing)\b'
+
+[fixes.severity.minor]
+title = '(?i)\b(warnings?|clippy|lints?|typos?|cosmetic|formatting|weak.?referenc\w*|repr)\b'
+
+[claims]
+hardware = [
+  "Apple Silicon", "MacBook", "Mac mini", "Mac Studio",
+  "M1", "M1 Pro", "M1 Max", "M2", "M2 Pro", "M2 Max", "M3", "M3 Pro",
+  "M3 Max", "M4", "M4 Pro", "M4 Max",
+  "Xeon", "EPYC", "Ryzen", "Threadripper", "Core i7", "Core i9",
+  "Core Ultra", "Graviton", "Ampere Altra", "Raspberry Pi",
+  "SpacemiT", "Banana Pi", "VisionFive", "SiFive", "K1", "X60",
+]
+
+# Topics. Tokenizers labels few pull requests, and its issues mostly with
+# `bug` and `Feature Request`, so these read types, paths and titles.
+
+[[topics.bpe]]
+paths = ["tokenizers/tk-encode/src/models/bpe", "tokenizers/tk-train/src/trainers/bpe"]
+
+[[topics.bpe]]
+title = '(?i)\bbpe\b|byte.?level|merges?\b|word.?cache|fold'
+
+[[topics.unigram]]
+paths = ["tokenizers/tk-encode/src/models/unigram", "tokenizers/tk-train/src/trainers/unigram.rs"]
+
+[[topics.unigram]]
+title = '(?i)unigram|sentence.?piece|\bspm\b|precompiled|charsmap|lattice'
+
+[[topics.wordpiece]]
+paths = ["tokenizers/tk-encode/src/models/wordpiece", "tokenizers/tk-encode/src/models/wordlevel", "tokenizers/tk-train/src/trainers/wordpiece.rs", "tokenizers/tk-train/src/trainers/wordlevel.rs", "tokenizers/tk-encode/src/decoders/wordpiece.rs"]
+
+[[topics.wordpiece]]
+title = '(?i)word.?piece|word.?level|maxmatch|\bbert\b'
+
+[[topics.training]]
+types = ["training"]
+
+[[topics.training]]
+title = '(?i)\btrain(er|ers|ing)?\b|train\w*_from_iterator|min_frequency|prune|progress bar'
+
+[[topics.normalization]]
+paths = ["tokenizers/tk-encode/src/normalizers", "tokenizers/tk-encode/src/piece_normalizers"]
+
+[[topics.normalization]]
+title = '(?i)normali[sz]\w*|\bnf(k?c|k?d)\b|unicode|lowercase|accents?|diacritic\w*|metaspace|prepend'
+
+# Splitting text before the model: pre-tokenizers, their regexes, and
+# bitcannon, which splits known tokenizers' patterns natively.
+[[topics.pre-tokenization]]
+paths = [
+  "tokenizers/tk-encode/src/pre_tokenizers",
+  "tokenizers/tk-encode/src/utils/regex",
+  "tokenizers/tk-encode/src/utils/regex.rs",
+  "tokenizers/bitcannon",
+  "tokenizers/bitmap_gen",
+]
+
+[[topics.pre-tokenization]]
+title = '(?i)pre.?tokeni[sz]\w*|\bsplit\w*|regex|bitcannon|cl100k|o200k|tiktoken|punctuation|digits|whitespace|\\w|unicode.?scripts'
+
+[[topics.decoding]]
+paths = ["tokenizers/tk-encode/src/decoders"]
+
+[[topics.decoding]]
+title = '(?i)decod\w*|detokeni[sz]\w*|byte.?fallback|\bctc\b'
+
+[[topics.decoding]]
+labels = ["decoding", "bytefallback"]
+
+# Added and special tokens, and keeping them out of untrusted text: a
+# control token spelled in user input is an injection.
+[[topics.added-tokens]]
+title = '(?i)add(ed|ing).?tokens?|special.?tokens?|control (tokens?|pieces?)|untrusted|trust(ed)?\b|added.?vocab|role_to_token'
+
+# Offsets, masks, overflow, truncation and padding: what transformers reads
+# from an encoding.
+[[topics.encoding-api]]
+title = '(?i)offsets?|alignment|special_tokens_mask|overflow(ing)? (tokens|encodings)|\bstride\b|truncat\w*|padding|type.?ids?|encoding\.tokens|pre.?tokenized input|encode_into|encode_iter|decode_runs|post.?processors?|byte sequence|bytes.based'
+
+[[topics.encoding-api]]
+paths = [
+  "tokenizers/tk-encode/src/utils/padding.rs",
+  "tokenizers/tk-encode/src/utils/truncation.rs",
+  "tokenizers/tk-encode/src/tokenizer/pipeline/post_processor.rs",
+]
+
+# What 1.0 must do as 0.23 did: files written by 0.x that must load, and
+# output that must match.
+[[topics.v1-compat]]
+types = ["serialization"]
+
+[[topics.v1-compat]]
+title = '(?i)\b0\.2\d|\bv1\b|1\.0\.0|\brc\.?\d|\blegacy\b|compat\w*|parity|canonical\w*|tokenizer\.json|\bconvert\w*'
+
+[[topics.parallelism]]
+title = '(?i)parallel\w*|threads?|rayon|\bfork(ed|s)?\b|\bpool\b|batch'
+
+[[topics.parallelism]]
+paths = [
+  "tokenizers/tk-encode/src/parallelism.rs",
+  "tokenizers/tk-encode/src/tokenizer/pipeline/parallel.rs",
+  "tokenizers/tk-encode/src/tokenizer/pipeline/scratch_pool.rs",
+  "bindings/*/src/parallelism.rs",
+]
+
+[[topics.performance]]
+types = ["perf"]
+
+[[topics.performance]]
+title = '(?i)^\W*perf\b|\b(faster|speed(s|ed)?[- ]?ups?|slow(er|ly|down)?|optimi[sz]\w*|throughput|latency|bench\w*|alloc\w*|zero.copy|simd|neon|avx\w*|rvv|cache)\b|\d(\.\d+)?\s*(x|\xD7)\b'
+
+[[topics.robustness]]
+title = '(?i)\b(panic\w*|overflow\w*|out.of.bounds|bound(s|ed)?|unsound|untrusted|fuzz\w*|validat\w*|reject\w*|refus\w*|hang\w*|deadlock\w*|abort\w*|security|memory (leak|hogging)|thread.safe)\b'
+
+# Mixed-language end points: a subtopic per binding, so the Python work can
+# be followed apart from Node's.
+[[topics.bindings]]
+types = ["binding-add", "bindings"]
+
+[[topics.bindings]]
+paths = ["bindings"]
+
+[[topics.bindings]]
+title = '(?i)\b(bindings?|python|pyo3|node|napi|wasm|java|\bc\b ?(abi|api)|ffi|\.net|golang)\b'
+
+[[topics.bindings]]
+labels = ["bindings"]
+
+[[topics."bindings/python"]]
+paths = ["bindings/python"]
+
+[[topics."bindings/python"]]
+title = '(?i)\bpy(thon|o3|pi)?\b|\bwheels?\b|abi3|\.pyi|\bstubs?\b|transformers|PreTrainedTokenizer\w*|use_fast|ModuleNotFoundError|PySequence'
+
+[[topics."bindings/node"]]
+paths = ["bindings/node"]
+
+[[topics."bindings/node"]]
+title = '(?i)\bnode(js)?\b|napi|typescript|\bnpm\b'
+
+[[topics."bindings/wasm"]]
+machines = ["wasm32"]
+
+[[topics."bindings/wasm"]]
+title = '(?i)wasm|webassembly'
+
+[[topics."bindings/new"]]
+types = ["binding-add"]
+
+[[topics."bindings/new"]]
+title = '(?i)\b(c|java|\.net|go(lang)?|cpp|c\+\+) (bindings|api|abi)\b|bindings? (for|over) (c|java)'
+
+[[topics.docs]]
+types = ["docs"]
+
+[[topics.docs]]
+title = '(?i)^\W*docs?\b|\b(documentation|typos?|readme|translation|tutorial|quickstart|broken links)\b'
+
+[[topics.build-and-ci]]
+types = ["infra"]
+title_not = '(?i)^bump\b|\(deps\)'
+
+[[topics.build-and-ci]]
+title = '(?i)^\W*(ci|release|build)\b|\bci\b|workflows?|\bwheels?\b|\breleases?\b|abi3t?|msrv|\bcompil(e|es|ing|ation)\b|codecov|test-infra|building on|oniguruma'
+
+[[topics.dependencies]]
+authors = ["dependabot"]
+
+[[topics.dependencies]]
+title = '(?i)^bump\b|\(deps\)|\bdeps\b|dependenc(y|ies)|pyo3 .*\d|huggingface.hub'
+
+# Machines: bitcannon's SIMD code, one file per architecture, and the WASM
+# binding. RISC-V vector code is new here.
+
+[machines.aarch64]
+cfg = ['target_arch = "aarch64"', 'target_arch = "arm"', 'target_feature = "neon"']
+paths = ["tokenizers/bitcannon/src/simd/neon.rs", "tokenizers/bitcannon/src/classify/neon.rs"]
+
+[machines.x86_64]
+cfg = ['target_arch = "x86_64"', 'target_arch = "x86"', 'target_feature = "avx*"', 'target_feature = "sse*"', 'target_feature = "bmi*"']
+paths = ["tokenizers/bitcannon/src/simd/x86.rs", "tokenizers/bitcannon/src/classify/avx.rs"]
+
+[machines.riscv64]
+cfg = ['target_arch = "riscv64"', 'target_feature = "v"', 'target_feature = "zv*"']
+paths = ["tokenizers/bitcannon/src/simd/rvv.rs"]
+
+[machines.wasm32]
+cfg = ['target_arch = "wasm32"', 'target_family = "wasm"', 'target_feature = "simd128"']
+paths = ["tokenizers/bitcannon/src/classify/wasm.rs", "bindings/wasm"]
+
+[size]
+lines_per_hour = 400
+one_review = 400
+
+# Rust tests, the Python and Node binding tests, and tk-serialize's parity
+# tests.
+[size.tests]
+weight = 0.25
+paths = [
+  "**/tests",
+  "**/tests.rs",
+  "**/benches",
+  "bindings/node/test",
+  "tokenizers/tk-encode/src/test_utils.rs",
+]
+
+[size.examples]
+weight = 0.5
+paths = ["bindings/python/examples", "tokenizers/tk-serialize/examples"]
+
+[size.docs]
+weight = 0.25
+paths = ["**/*.md", "docs"]
+
+# Lock files, generated stubs and Unicode tables, and the Node binding's
+# generated index.
+[size.generated]
+weight = 0
+paths = [
+  "**/Cargo.lock",
+  "**/yarn.lock",
+  "**/package-lock.json",
+  "bindings/python/python/tokenizers/*.pyi",
+  "bindings/node/index.d.ts",
+  "bindings/node/index.js",
+  "tokenizers/bitcannon/src/classify/tables.rs",
+  "tokenizers/bitcannon/src/classify/atom_tables.rs",
+  "tokenizers/tk-encode/src/pre_tokenizers/unicode_scripts/scripts.rs",
+]
+
+# Careful files: the public tokenizer, the thread pool and how a batch is
+# split across it. Not the pipeline's mod.rs, where most features land:
+# too many pull requests change it.
+[risk]
+careful = [
+  "tokenizers/tk-encode/src/tokenizer/mod.rs",
+  "tokenizers/tk-encode/src/tokenizer/pipeline/parallel.rs",
+  "tokenizers/tk-encode/src/parallelism.rs",
+  "tokenizers/tk-encode/src/lib.rs",
+  "tokenizers/src/lib.rs",
+]
+wide = 0.1
+small = 50
+low_types = ["infra", "docs"]
+# Every tokenizer has one model, and BPE serves most of the Hub's language
+# models, so a model's code is shared source, as Candle's backends are.
+depended_on = ["models"]
+
+[lanes]
+unbatched = ["perf"]
+
+# A third of the open pull requests are drafts, many of them a stacked
+# series or a prototype marked informational, so drafts wait.
+[lanes.waiting]
+drafts = true
+
+[stacks]
+phrases = ["stacked on", "builds on", "depends on"]
+
+[rank]
+votes = 2
+conflicts = 1
+replaced = 1
+hours = 1
+fixes_first = "breaks"
+radius = 1
+
+[rank.severity]
+wrong-results = 8
+breaks = 4
+error-handling = 2
+minor = 1
+
+[repeats]
+skip = ["tests", "examples", "docs", "generated"]
+similarity = 0.6
+min_tokens = 40
