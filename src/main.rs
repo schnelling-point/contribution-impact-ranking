@@ -694,10 +694,7 @@ fn build_report(
         repeats: &repeats,
         graph: &graph,
     });
-    report.about = report::About {
-        project: config.repository.about.clone(),
-        contributors: config.repository.contributors.clone(),
-    };
+    report.about = config.repository.about.clone();
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
