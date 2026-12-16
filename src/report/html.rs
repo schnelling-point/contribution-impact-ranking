@@ -765,7 +765,7 @@ fn summary(out: &mut String, report: &Report) {
          <li><a href=\"#checks\">{broken_all} broken</a> by {breaking}: {}</li>\n\
          <li><a href=\"#issues\">{}</a> ({}) {} a fix waiting on merge, in {}; {inherit}</li>\n\
          <li><a href=\"#unclaimed\">{}</a> {} no fix in any open pull request; {} of them {} \
-         thumbs-up</li>\n\
+         thumbs-up, and {} may close without a change</li>\n\
          <li><a href=\"#dependencies\">{} bumped</a>, {} of them by several pull \
          requests</li>\n\
          <li><a href=\"#stacks\">{} in {} series</a>; <a href=\"#duplicates\">{} in {}</a>; \
@@ -792,6 +792,11 @@ fn summary(out: &mut String, report: &Report) {
         },
         wanted_count,
         if wanted_count == 1 { "has" } else { "have" },
+        report
+            .unclaimed
+            .iter()
+            .filter(|i| !i.may_close.is_empty())
+            .count(),
         counted_as(report.bumped.len(), "dependency", "dependencies"),
         report.bumped.iter().filter(|b| b.changes.len() > 1).count(),
         counted(report.stacks.len(), "stack"),
@@ -2266,6 +2271,11 @@ fn unclaimed(out: &mut String, report: &Report) {
         .iter()
         .filter(|i| i.alike.iter().any(|a| a.fixed))
         .count();
+    let closable = report
+        .unclaimed
+        .iter()
+        .filter(|i| !i.may_close.is_empty())
+        .count();
     let _ = writeln!(
         out,
         "<section id=\"unclaimed\" class=\"tab\">\n<h2>Open issues with no fix: \
@@ -2278,7 +2288,10 @@ fn unclaimed(out: &mut String, report: &Report) {
          open issue's, which may report the same thing.</p>\n\
          <p>In all, {n} of the {} open {} no fix waiting; {voted} {} thumbs-up, {mentioned} \
          {} mentioned by an open pull request, and {like_fixed} {} a title like an issue that \
-         does have a fix.</p>",
+         does have a fix. {closable} <span class=\"tag\">may close</span> without a change: \
+         quiet for a year or more with no thumbs-up, and a question, or without comments, or \
+         opened by an account that is gone. Someone still has to decide; this says where to \
+         look first.</p>",
         report.open_issues,
         if report.open_issues == 1 {
             "issue has"
@@ -2289,10 +2302,16 @@ fn unclaimed(out: &mut String, report: &Report) {
         if mentioned == 1 { "is" } else { "are" },
         if like_fixed == 1 { "has" } else { "have" },
     );
+
     if report.unclaimed.is_empty() {
         let _ = writeln!(out, "</section>");
         return;
     }
+    let _ = writeln!(
+        out,
+        "<p class=\"only-close\"><label><input type=\"checkbox\" id=\"only-close\"> Only the \
+         {closable} that may close</label></p>"
+    );
     let column = |key: &str, name: &str, small: &str, sorted: bool| {
         format!(
             "<th scope=\"col\" class=\"num\" data-key=\"{key}\" aria-sort=\"{}\"><button \
@@ -2306,12 +2325,14 @@ fn unclaimed(out: &mut String, report: &Report) {
     let _ = writeln!(
         out,
         "<table class=\"issues sortable\">\n<colgroup><col>\
-         <col class=\"c-votes\"><col class=\"c-votes\"><col class=\"c-opened\"></colgroup>\n\
+         <col class=\"c-votes\"><col class=\"c-votes\"><col class=\"c-opened\">\
+         <col class=\"c-opened\"></colgroup>\n\
          <thead><tr><th scope=\"col\" class=\"pr\">Issue<small>who, when, and what else \
-         touches it</small></th>{}{}{}</tr></thead>\n<tbody>",
+         touches it</small></th>{}{}{}{}</tr></thead>\n<tbody>",
         column("votes", "Thumbs-up", "on the issue", true),
         column("comments", "Comments", "on the issue", false),
         column("age", "Opened", "oldest first", false),
+        column("quiet", "Quiet since", "longest first", false),
     );
     let now = report.synced_at.unwrap_or_else(Timestamp::now);
     for (i, issue) in report.unclaimed.iter().enumerate() {
@@ -2326,6 +2347,9 @@ fn unclaimed(out: &mut String, report: &Report) {
         }
         if !issue.topics.is_empty() {
             notes.push(issue.topics.join(", "));
+        }
+        if !issue.may_close.is_empty() {
+            notes.push(format!("may close: {}", issue.may_close.join(", ")));
         }
         let mut notes: Vec<String> = notes.iter().map(|note| esc(note)).collect();
         if !issue.mentioned_by.is_empty() {
@@ -2348,12 +2372,25 @@ fn unclaimed(out: &mut String, report: &Report) {
             ));
         }
         let opened = issue.created_at.strftime("%Y-%m-%d").to_string();
+        let quiet = issue.updated_at.strftime("%Y-%m-%d").to_string();
+        let close = if issue.may_close.is_empty() {
+            ""
+        } else {
+            " data-close=\"1\""
+        };
+        let tag = if issue.may_close.is_empty() {
+            ""
+        } else {
+            " <span class=\"tag\">may close</span>"
+        };
         let _ = writeln!(
             out,
-            "<tr id=\"issue-{0}\"{1} data-order=\"{i}\" data-votes=\"{2}\" data-comments=\"{3}\" \
-             data-age=\"{days}\"><td class=\"issue\"><a href=\"{4}\">#{0}</a> {5}<br>\
-             <small>{6}</small></td><td class=\"num\">{2}</td><td class=\"num\">{3}</td>\
-             <td class=\"num\"><time datetime=\"{opened}\">{opened}</time></td></tr>",
+            "<tr id=\"issue-{0}\"{1}{close} data-order=\"{i}\" data-votes=\"{2}\" \
+             data-comments=\"{3}\" data-age=\"{days}\" data-quiet=\"{7}\"><td class=\"issue\">\
+             <a href=\"{4}\">#{0}</a> {5}{tag}<br><small>{6}</small></td>\
+             <td class=\"num\">{2}</td><td class=\"num\">{3}</td>\
+             <td class=\"num\"><time datetime=\"{opened}\">{opened}</time></td>\
+             <td class=\"num\"><time datetime=\"{quiet}\">{quiet}</time></td></tr>",
             issue.number,
             topics_attr(issue.topics.iter().map(String::as_str)),
             issue.votes,
@@ -2361,6 +2398,7 @@ fn unclaimed(out: &mut String, report: &Report) {
             esc(&issue.url),
             esc(&issue.title),
             notes.join(" &middot; "),
+            issue.quiet_days,
         );
     }
     let _ = writeln!(out, "</tbody>\n</table>\n</section>");
@@ -3227,7 +3265,9 @@ fn help(out: &mut String, report: &Report) {
              only mentions the issue leaves it unclaimed, and the issue's row names that pull \
              request. Two open issues whose titles share two or more rare words are noted as \
              alike, since they may report the same thing; when one of them has a fix waiting, \
-             that fix may close both."
+             that fix may close both. An issue quiet for a year or more with no thumbs-up that \
+             is a question, has no comments, or was opened by an account that is gone may close \
+             without a change; a person still decides."
                 .to_string(),
         ),
         (
@@ -3720,6 +3760,8 @@ table.issues tbody tr:first-child td { border-top: none; }
 table.issues td.issue { overflow: hidden; text-overflow: ellipsis; }
 table.issues td.issue small { color: var(--muted); }
 table.issues td.num time { color: var(--muted); font-variant-numeric: tabular-nums; }
+table.issues.only-close tbody tr:not([data-close]) { display: none; }
+.only-close { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 @media (max-width: 760px) {
   table.issues col.c-votes { width: 64px; }
   table.issues col.c-opened { width: 88px; }

@@ -600,7 +600,12 @@ when, its labels and topics, the open pull requests that mention it
 without fixing it (so a reader can see what already touches it), and the
 open issues whose titles share two or more rare words with it, which may
 report the same thing; when one of those has a fix waiting, that fix may
-close both. The overview lists the first few under "Wanted, with no fix",
+close both. Each row also says when the issue was last touched, and an
+issue that has been quiet for a year or more with no thumbs-up, and is a
+question, or has no comments, or was opened by an account that is gone,
+is tagged "may close" with those reasons; a toggle shows only those, so
+a maintainer can go through the backlog's dead weight quickly. The tag
+is a place to look, not a verdict. The overview lists the first few under "Wanted, with no fix",
 and `unclaimed.csv` beside the page has every row. The topic filter
 applies, by the issue's own topics, and the topics table counts unclaimed
 issues apart from those with a fix. Nothing here is fetched beyond what

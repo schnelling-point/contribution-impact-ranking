@@ -198,6 +198,9 @@ pub fn unclaimed_csv(report: &Report) -> String {
             "topics",
             "mentioned_by",
             "alike",
+            "quiet_days",
+            "question",
+            "may_close",
         ]
         .iter()
         .map(|c| c.to_string()),
@@ -230,6 +233,9 @@ pub fn unclaimed_csv(report: &Report) -> String {
                 issue.topics.join(", "),
                 numbered(&issue.mentioned_by),
                 alike.join("; "),
+                issue.quiet_days.to_string(),
+                if issue.question { "yes" } else { "no" }.to_string(),
+                issue.may_close.join(", "),
             ],
         );
     }

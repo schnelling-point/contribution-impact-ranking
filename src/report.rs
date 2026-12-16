@@ -385,6 +385,62 @@ pub struct UnclaimedIssue {
     /// Other open issues whose titles are alike (see
     /// [`problems::alike`]), which may report the same thing.
     pub alike: Vec<Alike>,
+    /// Days since anything happened on it (its last update), at the
+    /// snapshot's time.
+    pub quiet_days: i64,
+    /// Whether its title is a question ("How to ...?", "Any plan to
+    /// ...?"), which an answer closes rather than a change.
+    pub question: bool,
+    /// Why it may be closed without a change, if it looks that way: quiet
+    /// for [`STALE_DAYS`] or more, no thumbs-up, and a question, or no
+    /// comments, or an author whose account is gone. Empty otherwise. A
+    /// person still decides; this only says where to look first.
+    pub may_close: Vec<String>,
+}
+
+/// How long an issue must have been quiet, in days, before it may be
+/// closed without a change (see [`UnclaimedIssue::may_close`]).
+pub const STALE_DAYS: i64 = 365;
+
+/// Whether `title` asks something rather than reports or requests it.
+pub fn is_question(title: &str) -> bool {
+    static QUESTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\?\s*$|^\W*(how|what|why|where|when|which|is|are|does|do|can|could|should|would|any|anyone|has|have|will)\b|\bhow to\b|\bany (plans?|ideas?|way|chance|interest)\b",
+        )
+        .unwrap()
+    });
+    QUESTION.is_match(title)
+}
+
+/// Why an issue may be closed without a change: see
+/// [`UnclaimedIssue::may_close`].
+fn may_close(issue: &Item, quiet_days: i64, question: bool) -> Vec<String> {
+    if quiet_days < STALE_DAYS || issue.thumbs_up > 0 {
+        return Vec::new();
+    }
+    let mut why = Vec::new();
+    if question {
+        why.push("a question".to_string());
+    }
+    if issue.comment_count == 0 {
+        why.push("no thumbs-up or comments".to_string());
+    }
+    if issue.author.is_none() {
+        why.push("its author's account is gone".to_string());
+    }
+    if why.is_empty() {
+        return why;
+    }
+    let years = quiet_days / 365;
+    why.insert(
+        0,
+        match years {
+            1 => "quiet for a year".to_string(),
+            n => format!("quiet for {n} years"),
+        },
+    );
+    why
 }
 
 /// An open issue with a title like an unclaimed issue's.
@@ -943,6 +999,7 @@ impl Report {
                 });
             }
         }
+        let now = inputs.synced_at.unwrap_or_else(Timestamp::now);
         let mut unclaimed: Vec<UnclaimedIssue> = open_issues
             .iter()
             .filter(|issue| !fixed_numbers.contains(&issue.number))
@@ -950,6 +1007,8 @@ impl Report {
                 let mut mentioned_by = mentioned.remove(&issue.number).unwrap_or_default();
                 mentioned_by.sort_unstable();
                 mentioned_by.dedup();
+                let quiet_days = (now - issue.updated_at).as_hours().max(0) / 24;
+                let question = is_question(&issue.title);
                 UnclaimedIssue {
                     number: issue.number,
                     title: issue.title.clone(),
@@ -963,6 +1022,9 @@ impl Report {
                     topics: topics_of_issue(issue.number),
                     mentioned_by,
                     alike: alike.remove(&issue.number).unwrap_or_default(),
+                    quiet_days,
+                    question,
+                    may_close: may_close(issue, quiet_days, question),
                 }
             })
             .collect();

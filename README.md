@@ -25,7 +25,10 @@ For each open pull request it works out:
   the most wanted first, with the pull requests that mention them and the
   issues their titles are like. A fix counts whether it is a closing
   reference or only "fixes #N" in the text, which GitHub's own search for
-  issues without a pull request misses.
+  issues without a pull request misses. An issue quiet for a year or more
+  with no thumbs-up that is a question, has no comments, or was opened by
+  an account that is gone is tagged "may close", with a toggle to see only
+  those, so the backlog's dead weight is a quick pass.
 - **Review order.** Each pull request goes into a lane by a risk tier based
   on what it edits: fast, standard or careful, plus a waiting lane for drafts
   and blocked work. Within a lane,

@@ -771,6 +771,15 @@
     }
   }
 
+  // "Only the N that may close": the unclaimed issues' toggle hides the
+  // other rows while it is on.
+  const onlyClose = document.getElementById('only-close');
+  if (onlyClose) {
+    onlyClose.addEventListener('change', () => {
+      onlyClose.closest('section').querySelector('table.issues').classList.toggle('only-close', onlyClose.checked);
+    });
+  }
+
   // Tabs and topic links keep the chosen PR, and links to another view
   // keep the topic, which following their href alone would drop.
   document.addEventListener('click', (ev) => {

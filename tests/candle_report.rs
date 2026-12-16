@@ -408,7 +408,7 @@ fn issues_with_no_fix_are_listed_most_wanted_first() {
     // The overview counts them and lists the first few, by thumbs-up.
     assert!(html.contains(
         "<a href=\"#unclaimed\">3 open issues</a> have no fix in any open pull request; 3 of \
-         them have thumbs-up</li>"
+         them have thumbs-up, and 0 may close without a change</li>"
     ));
     let wanted = &html[html.find("Wanted, with no fix").unwrap()..];
     let wanted = &wanted[..wanted.find("</ul>").unwrap()];
@@ -437,12 +437,63 @@ fn issues_with_no_fix_are_listed_most_wanted_first() {
     let mut lines = csv.split("\r\n");
     let header = fields(lines.next().unwrap());
     assert_eq!(&header[..3], ["number", "title", "url"]);
-    assert_eq!(header.len(), 12);
+    assert_eq!(header.len(), 15);
     let from_csv: Vec<Vec<String>> = lines.filter(|l| !l.is_empty()).map(fields).collect();
     assert!(from_csv.iter().all(|row| row.len() == header.len()));
     let csv_numbers: Vec<&str> = from_csv.iter().map(|row| row[0].as_str()).collect();
     assert_eq!(csv_numbers, ["346", "1177", "2609"]);
     assert_eq!(from_csv[1][6..9], ["9", "109", "help wanted"]);
+    // None of the three may close: all have thumbs-up. #2609 has been
+    // quiet since 2024-11-11, two years before the snapshot.
+    assert!(report.unclaimed.iter().all(|i| i.may_close.is_empty()));
+    let wav2vec2 = &report.unclaimed[2];
+    assert_eq!(wav2vec2.quiet_days, 749);
+    assert!(!wav2vec2.question);
+    assert!(section.contains("<time datetime=\"2024-11-11\">2024-11-11</time></td></tr>"));
+    assert!(html.contains("0 <span class=\"tag\">may close</span> without a change"));
+}
+
+#[test]
+fn a_quiet_issue_with_no_thumbs_up_that_is_a_question_may_close() {
+    // #2609 loses its thumbs-up and becomes a question: quiet for two
+    // years, unanswered and unwanted, it may close without a change. #346
+    // stays quiet for only a few months, so it may not.
+    let (report, views) = built_editing(&[], &candle_config(), |items, _| {
+        let issue = items.iter_mut().find(|i| i.number == 2609).unwrap();
+        issue.thumbs_up = 0;
+        issue.title = "Any plan to support wav2vec2?".into();
+    });
+    let issue = report.unclaimed.iter().find(|i| i.number == 2609).unwrap();
+    assert!(issue.question);
+    assert_eq!(
+        issue.may_close,
+        [
+            "quiet for 2 years",
+            "a question",
+            "no thumbs-up or comments"
+        ]
+    );
+    let amd = report.unclaimed.iter().find(|i| i.number == 346).unwrap();
+    assert!(amd.quiet_days < 365 && amd.may_close.is_empty());
+    let html = report::html(&report, &views).unwrap();
+    let row = &html[html.find("<tr id=\"issue-2609\"").unwrap()..];
+    let row = &row[..row.find("</tr>").unwrap()];
+    // Its new title no longer matches the add-model rule.
+    assert!(row.starts_with("<tr id=\"issue-2609\" data-topics=\"\" data-close=\"1\""));
+    assert!(row.contains("Any plan to support wav2vec2? <span class=\"tag\">may close</span><br>"));
+    assert!(row.contains("may close: quiet for 2 years, a question, no thumbs-up or comments"));
+    assert!(html.contains("<input type=\"checkbox\" id=\"only-close\"> Only the 1 that may close"));
+    let csv = report::unclaimed_csv(&report);
+    let line = csv.split("\r\n").find(|l| l.starts_with("2609,")).unwrap();
+    let row = fields(line);
+    assert_eq!(
+        &row[12..],
+        [
+            "749",
+            "yes",
+            "quiet for 2 years, a question, no thumbs-up or comments"
+        ]
+    );
 }
 
 #[test]
