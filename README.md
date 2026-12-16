@@ -37,9 +37,10 @@ beside it; the details, the graphs and a "How to read this page" section
 are a click away. Reports for the current targets are rebuilt daily:
 <https://schnelling-point.github.io/contribution-impact-ranking/>.
 
-The project covers Hugging Face's Rust repositories. The current target is
-[huggingface/candle](https://github.com/huggingface/candle); tokenizers,
-text-embeddings-inference, safetensors, xet-core and hf-hub are planned (see
+The project covers Hugging Face's Rust repositories. The current targets are
+[huggingface/candle](https://github.com/huggingface/candle) and
+[huggingface/text-embeddings-inference](https://github.com/huggingface/text-embeddings-inference);
+tokenizers, safetensors, xet-core and hf-hub are planned (see
 [the roadmap](docs/roadmap.md)). Everything specific to a repository lives in its TOML file under
 `targets/`; the code has no knowledge of any particular project.
 
