@@ -9,7 +9,8 @@ does. In order: Candle's report made more exact; tokenizers and
 text-embeddings-inference as targets, then safetensors, xet-core and
 hf-hub; forks built from the report's merge plans; benchmark evidence;
 calibrating risk against the bugs that merged changes turn out to have;
-and a GitHub App that a target's maintainers could install.
+verdicts on the report's findings, kept in the target's config; and a
+GitHub App that a target's maintainers could install.
 
 ## Hugging Face in Rust
 
@@ -141,6 +142,45 @@ that introduced them to their pull requests. The results would give a
 regression rate per area and type, which would calibrate the risk weights,
 and for each pull request, "touches code with N earlier fixes" (hotspots,
 as CodeScene shows them).
+
+## Verdicts on findings
+
+A reader who finds the report wrong needs a way to say so. What they
+judge is a finding about a pull request, not the pull request: that it
+duplicates #N, may close because its issues are closed, fixes wrong
+results, or should be split. The first step is verdicts in the target's
+config, added by pull request like any other change to it:
+
+```toml
+[[verdicts]]
+pr = 4021
+finding = "duplicates"  # a check's key, or "severity"
+of = [3998]             # the pull requests or issues it names, if not all
+verdict = "wrong"       # or "right"
+instead = "breaks"      # for "severity": the right one, or "none" if no fix
+why = "Same file, different bug: #3998 fixes the CPU path, this the Metal one."
+```
+
+A `wrong` finding is dropped from the page, the CSV and the JSON, and the
+order is computed without it; a `right` one is marked as confirmed. `why`
+is required. Git records who gave each verdict and when, so no membership
+is needed. A verdict whose pull request has closed, or whose finding the
+report no longer makes, is listed as stale by `check-config` so it can be
+removed. Confirmed duplicates also answer the open question of [which
+duplicate to keep](design.md#open-questions): by rule, plus a verdict.
+
+Verdicts are also the evidence for tuning findings: how often each kind
+is right, the way [bugs raised](#calibrating-risk-against-bugs-raised)
+would calibrate risk. Both kinds count, since a rate needs the findings
+judged right as well as the wrong ones.
+
+Until that rate is known, the tool doesn't comment on contributors' pull
+requests: a wrong "duplicate" or "split this" posted publicly costs the
+contributor's goodwill and the tool's credibility. Later, the GitHub App's
+own comment could take thumbs-up and thumbs-down on each finding, weighted by GitHub's
+author association (owner, member, collaborator, contributor), which
+gives weighting by contribution history without a membership system of
+the tool's own.
 
 ## A GitHub App
 

@@ -111,9 +111,15 @@ pub fn html(report: &Report, views: &Views) -> Result<String> {
     }
     let _ = writeln!(
         out,
-        "<header class=\"top\">\n<h1><a href=\"https://github.com/{repo}/pulls\">{repo}</a></h1>\n\
-         <p class=\"lead\">{}</p>\n<p class=\"stamp\">{facts}.</p>\n</header>",
-        lead(report)
+        "<header class=\"top\">\n<div class=\"head\">\n\
+         <h1><a href=\"https://github.com/{repo}/pulls\">{repo}</a></h1>\n\
+         <p class=\"lead\">{}</p>\n</div>\n{}<p class=\"stamp\">{facts}.</p>\n</header>",
+        lead(report),
+        report
+            .about
+            .as_deref()
+            .map(|about| format!("<p class=\"about\">{}</p>\n", esc(about.trim())))
+            .unwrap_or_default()
     );
     let counts: BTreeMap<&str, usize> = [
         ("review", report.changes.len()),
@@ -213,16 +219,9 @@ pub fn html(report: &Report, views: &Views) -> Result<String> {
     Ok(out)
 }
 
-/// The page's first line: what the project is and who can open pull
-/// requests, as the target's config says, then how many pull requests
-/// are open and how many of them wait for review.
+/// The line under the page's heading: how many pull requests are open
+/// and how many of them wait for review.
 fn lead(report: &Report) -> String {
-    let about = &report.about;
-    let mut sentences: Vec<String> = [&about.project, &about.contributors]
-        .into_iter()
-        .flatten()
-        .map(|sentence| esc(sentence.trim()))
-        .collect();
     let open = report.changes.len();
     let split = if has_waiting_lane(report) {
         let waiting = report
@@ -246,12 +245,11 @@ fn lead(report: &Report) -> String {
             ),
         }
     };
-    sentences.push(format!(
+    format!(
         "<strong>{} open pull request{}</strong>: {split}.",
         thousands(open),
         plural(open)
-    ));
-    sentences.join(" ")
+    )
 }
 
 /// `3,032`: a count with its thousands separated.
@@ -3228,13 +3226,17 @@ h3 { font-size: 15px; margin: 16px 0 6px; }
 h4 { font-size: 14px; margin: 14px 0 4px; }
 small { display: block; color: var(--muted); }
 .hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-/* The page's first lines: the project, and what is open. */
+/* The page's first lines: the repository and what is open, in a card like
+   the overview's, then what the project is. */
 .top { padding-top: 18px; padding-bottom: 10px; }
-.top h1 { font-size: 13px; font-weight: 600; margin: 0 0 4px; letter-spacing: 0.01em; }
-.top h1 a { color: var(--muted); }
-.lead { font-size: 17px; line-height: 1.45; margin: 0; max-width: 62em; }
+.head { padding: 12px 18px; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--shadow); }
+.top h1 { font-size: 18px; font-weight: 650; margin: 0 0 2px; }
+.top h1 a { color: var(--fg); }
+.lead { font-size: 15px; line-height: 1.45; margin: 0; }
 .lead strong { font-weight: 650; }
-.stamp { margin: 4px 0 0; color: var(--faint); font-size: 12px; }
+.about { margin: 8px 2px 0; color: var(--muted); font-size: 13px; }
+.stamp { margin: 2px 2px 0; color: var(--faint); font-size: 12px; }
 /* The bar: one slim line that stays at the top. */
 .bar { position: sticky; top: 0; z-index: 20; background: var(--card); border-bottom: 1px solid var(--line);
   box-shadow: var(--shadow); }

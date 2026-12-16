@@ -495,10 +495,11 @@ a GitHub App can post one (stage 2 of the
 
 `report` writes `index.html`, `report.csv` and `report.json`. The page
 answers one question first: what to review next, and why. It opens on a
-line saying what the project is and who can open pull requests, both from
-the target's `about` and `contributors`, and how many pull requests are
-open, split into those waiting for review and those waiting on their
-authors or other work. Below it, the overview lists the first three pull
+card with the repository's name and how many pull requests are open,
+split into those waiting for review and those waiting on their authors or
+other work (or, without a waiting lane, into those ready for review and
+drafts), with a smaller line under it saying what the project is, from
+the target's `about`. Below it, the overview lists the first three pull
 requests of each review lane, each on two lines: its title, and why it is
 there (what it fixes, what it edits and reaches, its review time, the
 conflicts it settles, what its description claims). Beside them are each
@@ -859,8 +860,8 @@ theirs into their own repository. The comments in
 [`targets/huggingface-candle.toml`](../targets/huggingface-candle.toml)
 document the schema:
 
-- `[repository]`: `owner`, `name` and `branch`, and `about` and
-  `contributors`, the sentences the report page opens with
+- `[repository]`: `owner`, `name` and `branch`, and `about`, the
+  sentence under the report page's heading
 - `[board]`: the Projects board's `url`
 - `[endpoints.<kind>]`: `paths` and `exclude`
 - `[[types.<name>]]`: rules with `match`, `paths`, `files`, `adds`,
@@ -890,7 +891,8 @@ document the schema:
 ## Open questions
 
 - **Choosing which duplicate to keep.** By rule only, or by rule plus a
-  confirmation stored in the config. Clusters are families (Candle's
+  confirmation stored in the config ([verdicts](roadmap.md#verdicts-on-findings)
+  in the roadmap would give the second). Clusters are families (Candle's
   largest is a set of pull requests that add KV-cache methods to different
   models), so one pull request to keep per cluster doesn't fit.
 - **Edits beside an addition.** The *adds an end point and edits others*
