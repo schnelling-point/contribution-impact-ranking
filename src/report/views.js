@@ -159,6 +159,8 @@
   // The page's lists, shown or hidden for the topic. Only a new topic
   // needs this, so it runs once per topic.
   let filtered;
+  // What else to do once the topic filter has hidden and shown its rows.
+  const afterFilter = [];
   function filter() {
     if (filtered === state.topic) return;
     filtered = state.topic;
@@ -194,6 +196,7 @@
       else n = [...where.querySelectorAll('[data-topics]')].filter((el) => !el.hidden).reduce((sum, el) => sum + weight(el), 0);
       c.textContent = state.topic && !c.closest('nav') ? n + ' of ' + c.dataset.total : String(n);
     }
+    for (const f of afterFilter) f();
   }
 
   // State, kept in the URL: #tab=graph&topic=core-training&pr=3668.
@@ -788,9 +791,7 @@
       count.textContent = String(table.querySelectorAll('tbody tr[data-close]:not([hidden])').length);
     };
     onlyClose.addEventListener('change', () => table.classList.toggle('close-only', onlyClose.checked));
-    document.getElementById('topic').addEventListener('change', () => setTimeout(recount, 0));
-    window.addEventListener('hashchange', () => setTimeout(recount, 0));
-    recount();
+    afterFilter.push(recount);
   }
 
   // Tabs and topic links keep the chosen PR, and links to another view
