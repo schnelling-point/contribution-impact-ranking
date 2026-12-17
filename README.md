@@ -21,6 +21,14 @@ For each open pull request it works out:
 - **Relations to other open work.** Duplicates, pull requests that edit the
   same functions or types, merge conflicts between open pull
   requests, stacked series, and the issues each one fixes.
+- **Unclaimed issues.** The open issues that no open pull request fixes,
+  the most wanted first, with the pull requests that mention them and the
+  issues their titles are like. A fix counts whether it is a closing
+  reference or only "fixes #N" in the text, which GitHub's own search for
+  issues without a pull request misses. An issue quiet for a year or more
+  with no thumbs-up that is a question, has no comments, or was opened by
+  an account that is gone is tagged "may close", with a toggle to see only
+  those, so the backlog's dead weight is a quick pass.
 - **Review order.** Each pull request goes into a lane by a risk tier based
   on what it edits: fast, standard or careful, plus a waiting lane for drafts
   and blocked work. Within a lane,
@@ -65,7 +73,7 @@ cargo run --release -- report --target targets/huggingface-candle.toml \
 `snapshot` stores the open issues and pull requests in a SQLite file under
 `data/`; later runs fetch only what changed. `report` fetches each pull
 request's head into a separate work clone under `data/` (never into your
-clone), then writes `index.html`, `report.csv` and `report.json` to
+clone), then writes `index.html`, `report.csv`, `unclaimed.csv` and `report.json` to
 `data/huggingface-candle-report/`. The page needs no server. The first run
 of each is slow; later runs are incremental.
 

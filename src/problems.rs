@@ -23,12 +23,81 @@ const RARE_AT_LEAST: usize = 3;
 /// Words that an issue's title might use whatever it is about. They are
 /// never rare.
 const COMMON: &[&str] = &[
-    "a", "add", "an", "and", "are", "as", "at", "be", "bug", "but", "by", "can", "cannot", "crash",
-    "crashes", "doesn", "does", "don", "error", "errors", "fail", "failed", "fails", "failure",
-    "feature", "fix", "for", "from", "how", "if", "in", "into", "is", "issue", "it", "its", "new",
-    "no", "not", "of", "on", "or", "panic", "panics", "request", "support", "t", "the", "to",
-    "use", "using", "when", "with", "without", "work", "working", "works", "wrong",
+    "a",
+    "add",
+    "all",
+    "an",
+    "and",
+    "any",
+    "are",
+    "as",
+    "at",
+    "be",
+    "bug",
+    "but",
+    "by",
+    "can",
+    "cannot",
+    "could",
+    "crash",
+    "crashes",
+    "different",
+    "does",
+    "doesn",
+    "don",
+    "error",
+    "errors",
+    "fail",
+    "failed",
+    "fails",
+    "failure",
+    "feature",
+    "first",
+    "fix",
+    "for",
+    "from",
+    "gives",
+    "good",
+    "how",
+    "if",
+    "in",
+    "into",
+    "is",
+    "issue",
+    "it",
+    "its",
+    "like",
+    "new",
+    "no",
+    "not",
+    "of",
+    "on",
+    "or",
+    "panic",
+    "panics",
+    "request",
+    "support",
+    "t",
+    "the",
+    "there",
+    "to",
+    "use",
+    "using",
+    "way",
+    "when",
+    "with",
+    "without",
+    "work",
+    "working",
+    "works",
+    "wrong",
+    "yet",
 ];
+
+/// Two titles are alike when they share this many rare words. One shared
+/// word joins issues only when they also share a fix (see [`group`]);
+/// without a fix to go on, one word ("path", "over") is chance.
+const ALIKE_WORDS: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Problem {
@@ -51,6 +120,35 @@ pub fn words(title: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The rare words of each title in `of`, in order: its words that are not
+/// [`COMMON`] and that at most [`RARE_AT_LEAST`] titles, or one in
+/// [`RARE_ONE_IN`] of them, use. `among` are the titles of every open
+/// issue, which decide what is rare. [`group`] and [`alike`] share this,
+/// so the two never disagree over which words are rare.
+fn rare_words<'a, 'b>(
+    of: impl IntoIterator<Item = &'a str>,
+    among: impl IntoIterator<Item = &'b str>,
+) -> Vec<BTreeSet<String>> {
+    let mut held: BTreeMap<String, usize> = BTreeMap::new();
+    let mut count = 0;
+    for title in among {
+        count += 1;
+        for word in words(title) {
+            *held.entry(word).or_default() += 1;
+        }
+    }
+    let rare = RARE_AT_LEAST.max(count / RARE_ONE_IN);
+    of.into_iter()
+        .map(|title| {
+            words(title)
+                .into_iter()
+                .filter(|word| !COMMON.contains(&word.as_str()))
+                .filter(|word| held.get(word).is_none_or(|&n| n <= rare))
+                .collect()
+        })
+        .collect()
+}
+
 /// Groups `issues`, given as (number, title, the changes that fix it),
 /// into problems, ordered by each problem's first issue. `titles` are the
 /// titles of every open issue, which decide which words are rare.
@@ -58,25 +156,7 @@ pub fn group<'a>(
     issues: &[(u64, &str, Vec<u64>)],
     titles: impl IntoIterator<Item = &'a str>,
 ) -> Vec<Problem> {
-    let mut held: BTreeMap<String, usize> = BTreeMap::new();
-    let mut count = 0;
-    for title in titles {
-        count += 1;
-        for word in words(title) {
-            *held.entry(word).or_default() += 1;
-        }
-    }
-    let rare = RARE_AT_LEAST.max(count / RARE_ONE_IN);
-    let rare_words: Vec<BTreeSet<String>> = issues
-        .iter()
-        .map(|(_, title, _)| {
-            words(title)
-                .into_iter()
-                .filter(|word| !COMMON.contains(&word.as_str()))
-                .filter(|word| held.get(word).is_none_or(|&n| n <= rare))
-                .collect()
-        })
-        .collect();
+    let rare_words = rare_words(issues.iter().map(|(_, title, _)| *title), titles);
 
     // Join issues that share a fix and a rare word.
     let mut root: Vec<usize> = (0..issues.len()).collect();
@@ -124,6 +204,33 @@ pub fn group<'a>(
         problems[p].issues.push(*number);
     }
     problems
+}
+
+/// Pairs of `issues`, given as (number, title), whose titles share at
+/// least [`ALIKE_WORDS`] rare words, with the words they share: issues
+/// that may report the same thing though no pull request fixes both.
+/// `titles` are the titles of every open issue, which decide which words
+/// are rare. Each pair comes once, lower number first, in order.
+pub fn alike<'a>(
+    issues: &[(u64, &str)],
+    titles: impl IntoIterator<Item = &'a str>,
+) -> Vec<(u64, u64, Vec<String>)> {
+    let rare_words = rare_words(issues.iter().map(|(_, title)| *title), titles);
+    let mut pairs = Vec::new();
+    for i in 0..issues.len() {
+        for j in i + 1..issues.len() {
+            let shared: Vec<String> = rare_words[i]
+                .intersection(&rare_words[j])
+                .cloned()
+                .collect();
+            if shared.len() >= ALIKE_WORDS {
+                let (a, b) = (issues[i].0, issues[j].0);
+                pairs.push((a.min(b), a.max(b), shared));
+            }
+        }
+    }
+    pairs.sort();
+    pairs
 }
 
 #[cfg(test)]
@@ -229,5 +336,40 @@ mod tests {
                 .map(String::from)
                 .into()
         );
+    }
+
+    #[test]
+    fn titles_sharing_two_rare_words_are_alike_without_a_fix() {
+        let others = others();
+        let issues = [
+            (1, "No backward pass for RmsNorm if contiguous"),
+            (2, "No backward pass for LayerNorm if contiguous"),
+            (3, "16GB mem unable to build candle anymore"),
+            (4, "16GB mem: llama slow on a macbook"),
+            (5, "cuda slice over the path"),
+            (6, "another slice over a path"),
+        ];
+        let titles = issues
+            .iter()
+            .map(|(_, t)| *t)
+            .chain(others.iter().map(String::as_str));
+        let pairs = alike(&issues, titles);
+        // "cuda" and "slice" are common among the titles and don't count;
+        // "over" and "path" are rare, and two shared rare words make #5
+        // and #6 alike. #1 and #3 share nothing.
+        let of = |a: u64, b: u64| {
+            pairs
+                .iter()
+                .find(|(x, y, _)| (*x, *y) == (a, b))
+                .map(|(_, _, w)| w.clone())
+        };
+        assert_eq!(
+            of(1, 2),
+            Some(vec!["backward".into(), "contiguous".into(), "pass".into()])
+        );
+        assert_eq!(of(3, 4), Some(vec!["16gb".into(), "mem".into()]));
+        assert_eq!(of(5, 6), Some(vec!["over".into(), "path".into()]));
+        assert_eq!(of(1, 3), None);
+        assert_eq!(pairs.len(), 3);
     }
 }

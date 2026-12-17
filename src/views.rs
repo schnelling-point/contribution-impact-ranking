@@ -42,6 +42,8 @@ pub struct Views {
     pub prs: BTreeMap<u64, Pr>,
     /// What the views show of each open issue that a reported PR fixes.
     pub issues: BTreeMap<u64, Issue>,
+    /// How many open issues no open PR fixes.
+    pub unclaimed: usize,
     /// How many PRs are in each lane, reported or not.
     pub lanes: BTreeMap<Lane, usize>,
     pub graph: Graph,
@@ -71,6 +73,7 @@ pub struct TopicView {
     pub name: String,
     pub changes: usize,
     pub issues: usize,
+    pub unclaimed: usize,
     /// How many of its PRs are in each lane. This isn't the number under
     /// the lane's root in `tree`: a PR stacked on one in another lane sits
     /// under that lane's root.
@@ -118,6 +121,7 @@ impl Views {
                     (i.number, issue)
                 })
                 .collect(),
+            unclaimed: report.unclaimed.len(),
             lanes: lanes(report),
             graph: graph(report),
             overlaps: overlaps(report, items),
@@ -143,6 +147,7 @@ impl Views {
                         name: count.name.clone(),
                         changes: count.changes,
                         issues: count.issues,
+                        unclaimed: count.unclaimed,
                         lanes: lanes_of(scope),
                         graph: graph_of(scope),
                         tree: tree_of(scope),
@@ -1492,6 +1497,7 @@ mod tests {
             changes,
             issues: Vec::new(),
             open_issues: 0,
+            unclaimed: Vec::new(),
             problems: Vec::new(),
             bumped: Vec::new(),
             compared: 0,
@@ -1988,6 +1994,7 @@ mod tests {
                 .map(|c| (c.number, Pr::of(c, &report, &BTreeSet::new())))
                 .collect(),
             issues: BTreeMap::new(),
+            unclaimed: 0,
             lanes: BTreeMap::new(),
             graph: graph(&report),
             overlaps: Vec::new(),

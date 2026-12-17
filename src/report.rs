@@ -36,7 +36,7 @@ use crate::severity::Fixing;
 use crate::topics::Topics;
 use crate::workgraph::{self, Duplicate, Overlap, Stack, Work};
 
-pub use csv::csv;
+pub use csv::{csv, unclaimed_csv};
 pub use html::html;
 pub use related::related_text;
 pub use text::text;
@@ -56,16 +56,20 @@ pub struct Report {
     pub endpoints: BTreeMap<String, usize>,
     /// The reported changes, newest first.
     pub changes: Vec<ChangeReport>,
-    /// For each topic, how many reported changes have it and how many
-    /// issues are shown under it. Topics with neither are left out.
+    /// For each topic, how many reported changes have it, how many issues
+    /// are shown under it, and how many unclaimed issues it has. Topics
+    /// with none of the three are left out.
     pub topics: Vec<TopicCount>,
-    /// How many reported changes and issues have no topic.
+    /// How many reported changes, issues and unclaimed issues have no topic.
     pub no_topic: Tally,
     /// The open issues that reported changes fix, by number.
     pub issues: Vec<IssueReport>,
     /// How many issues in the snapshot are open, whether a change fixes
     /// them or not.
     pub open_issues: usize,
+    /// The open issues that no open change fixes: unclaimed work, the
+    /// most wanted first (thumbs-up, then comments, then the oldest).
+    pub unclaimed: Vec<UnclaimedIssue>,
     /// The issues in `issues`, grouped into problems: issues that share a
     /// fix and whose titles share a rare word are one problem.
     pub problems: Vec<Problem>,
@@ -335,12 +339,15 @@ pub struct TopicCount {
     pub changes: usize,
     /// Issues shown under the topic: see [`Report::issue_topics`].
     pub issues: usize,
+    /// Unclaimed issues under the topic, by their own rules.
+    pub unclaimed: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Tally {
     pub changes: usize,
     pub issues: usize,
+    pub unclaimed: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -356,6 +363,109 @@ pub struct IssueReport {
     pub fixed_by: Vec<(u64, How)>,
     /// Its problem, as an index into [`Report::problems`].
     pub problem: usize,
+}
+
+/// An open issue that no open change fixes. Everything here is in the
+/// snapshot, so the list needs no more fetching than the report does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnclaimedIssue {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub author: Option<String>,
+    /// Thumbs-up on the issue.
+    pub votes: u64,
+    pub comments: u64,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub labels: Vec<String>,
+    /// The topics its own rules give it.
+    pub topics: Vec<String>,
+    /// Open changes that mention it without fixing it, ascending.
+    pub mentioned_by: Vec<u64>,
+    /// Other open issues whose titles are alike (see
+    /// [`problems::alike`]), which may report the same thing.
+    pub alike: Vec<Alike>,
+    /// Days since it was opened, at the snapshot's time.
+    pub age_days: i64,
+    /// Days since anything happened on it (its last update), at the
+    /// snapshot's time.
+    pub quiet_days: i64,
+    /// Whether its title is a question ("How to ...?", "Any plan to
+    /// ...?"), which an answer closes rather than a change.
+    pub question: bool,
+    /// Why it may be closed without a change, if it looks that way: quiet
+    /// for [`STALE_DAYS`] or more, no thumbs-up, and a question, or no
+    /// comments, or an author whose account is gone. Empty otherwise. A
+    /// person still decides; this only says where to look first.
+    pub may_close: Vec<String>,
+}
+
+/// How long an issue must have been quiet, in days, before it may be
+/// closed without a change (see [`UnclaimedIssue::may_close`]).
+pub const STALE_DAYS: i64 = 365;
+
+/// Whether `title` asks something rather than reports or requests it: it
+/// ends in a question mark, opens with a question word or an auxiliary
+/// ("How to", "Is there", "Can I") that is not negated ("Can't load",
+/// "Does not build" report something), or asks for plans or a way.
+pub fn is_question(title: &str) -> bool {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static ASKS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\?\s*$|^\W*(how|what|why|where|which|is|are|does|do|can|could|should|would|any|anyone|has|have|will)\b|\bany (plans?|ideas?|way|chance|interest)\b",
+        )
+        .unwrap()
+    });
+    static NEGATED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)^\W*(is|are|does|do|can|could|should|would|has|have|will)(n't|'t|\s+not)\b",
+        )
+        .unwrap()
+    });
+    title.trim_end().ends_with('?') || (ASKS.is_match(title) && !NEGATED.is_match(title))
+}
+
+/// Why an issue may be closed without a change: see
+/// [`UnclaimedIssue::may_close`].
+fn may_close(issue: &Item, quiet_days: i64, question: bool) -> Vec<String> {
+    if quiet_days < STALE_DAYS || issue.thumbs_up > 0 {
+        return Vec::new();
+    }
+    let mut why = Vec::new();
+    if question {
+        why.push("a question".to_string());
+    }
+    if issue.comment_count == 0 {
+        why.push("no thumbs-up or comments".to_string());
+    }
+    if issue.author.is_none() {
+        why.push("its author's account is gone".to_string());
+    }
+    if why.is_empty() {
+        return why;
+    }
+    let years = quiet_days / 365;
+    why.insert(
+        0,
+        match years {
+            1 => "quiet for a year".to_string(),
+            n => format!("quiet for {n} years"),
+        },
+    );
+    why
+}
+
+/// An open issue with a title like an unclaimed issue's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Alike {
+    pub number: u64,
+    /// The rare words the two titles share.
+    pub words: Vec<String>,
+    /// Whether an open change fixes it: if so, that fix may close the
+    /// unclaimed issue too.
+    pub fixed: bool,
 }
 
 /// What a report is built from.
@@ -819,6 +929,21 @@ impl Report {
             }
         }
 
+        // Every open issue that any open change fixes, taken before
+        // `numbers` narrows what the report shows: the unclaimed list is
+        // about the whole backlog, whatever the report is of.
+        let fixed_by_any_open: BTreeSet<u64> = reports
+            .iter()
+            .filter(|change| {
+                changes
+                    .get(&change.number)
+                    .is_some_and(|c| c.state == ItemState::Open)
+            })
+            .flat_map(|change| change.votes.through.iter())
+            .filter(|inherited| inherited.issue.repo == repo && inherited.votes.is_some())
+            .map(|inherited| inherited.issue.number)
+            .collect();
+
         let shown: Vec<u64> = related_changes
             .iter()
             .filter(|item| reported(item, inputs.numbers))
@@ -871,6 +996,75 @@ impl Report {
                 issue.problem = i;
             }
         }
+        // The open issues no open change fixes, with the open changes that
+        // mention them and the open issues their titles are like.
+        let fixed_numbers = fixed_by_any_open;
+        let open_issues: Vec<&Item> = {
+            let mut open: Vec<&Item> = issues
+                .values()
+                .filter(|issue| issue.state == ItemState::Open)
+                .copied()
+                .collect();
+            open.sort_by_key(|issue| issue.number);
+            open
+        };
+        let mut mentioned: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for change in changes.values().filter(|c| c.state == ItemState::Open) {
+            for number in finder.mentions(change, |n| issues.contains_key(&n)) {
+                mentioned.entry(number).or_default().push(change.number);
+            }
+        }
+        let titled: Vec<(u64, &str)> = open_issues
+            .iter()
+            .map(|issue| (issue.number, issue.title.as_str()))
+            .collect();
+        let mut alike: BTreeMap<u64, Vec<Alike>> = BTreeMap::new();
+        for (a, b, words) in problems::alike(&titled, titled.iter().map(|(_, t)| *t)) {
+            for (this, other) in [(a, b), (b, a)] {
+                alike.entry(this).or_default().push(Alike {
+                    number: other,
+                    words: words.clone(),
+                    fixed: fixed_numbers.contains(&other),
+                });
+            }
+        }
+        let now = inputs.synced_at.unwrap_or_else(Timestamp::now);
+        let mut unclaimed: Vec<UnclaimedIssue> = open_issues
+            .iter()
+            .filter(|issue| !fixed_numbers.contains(&issue.number))
+            .map(|issue| {
+                let mut mentioned_by = mentioned.remove(&issue.number).unwrap_or_default();
+                mentioned_by.sort_unstable();
+                let age_days = (now - issue.created_at).as_hours().max(0) / 24;
+                let quiet_days = (now - issue.updated_at).as_hours().max(0) / 24;
+                let question = is_question(&issue.title);
+                UnclaimedIssue {
+                    number: issue.number,
+                    title: issue.title.clone(),
+                    url: issue.url.clone(),
+                    author: issue.author.clone(),
+                    votes: issue.thumbs_up,
+                    comments: issue.comment_count,
+                    created_at: issue.created_at,
+                    updated_at: issue.updated_at,
+                    labels: issue.labels.clone(),
+                    topics: topics_of_issue(issue.number),
+                    mentioned_by,
+                    alike: alike.remove(&issue.number).unwrap_or_default(),
+                    age_days,
+                    quiet_days,
+                    question,
+                    may_close: may_close(issue, quiet_days, question),
+                }
+            })
+            .collect();
+        unclaimed.sort_by(|a, b| {
+            b.votes
+                .cmp(&a.votes)
+                .then(b.comments.cmp(&a.comments))
+                .then(a.created_at.cmp(&b.created_at))
+                .then(a.number.cmp(&b.number))
+        });
         let bumped = bumped(&reports);
         let mut graph = inputs.graph.clone();
         graph.keep(|number| {
@@ -894,6 +1088,7 @@ impl Report {
             open_issues: (inputs.items.iter())
                 .filter(|item| item.kind == ItemKind::Issue && item.state == ItemState::Open)
                 .count(),
+            unclaimed,
             problems,
             bumped,
             compared: gathered.facts.len(),
@@ -957,18 +1152,29 @@ impl Report {
 
     fn count_topics(&mut self, topics: &Topics) {
         let shown: Vec<BTreeSet<&str>> = self.issues.iter().map(|i| self.issue_topics(i)).collect();
+        let unclaimed = |name: &str| {
+            (self.unclaimed.iter())
+                .filter(|i| i.topics.iter().any(|t| t == name))
+                .count()
+        };
         let counts = topics
             .names()
             .map(|name| TopicCount {
                 name: name.to_string(),
                 changes: self.changes.iter().filter(|c| c.has_topic(name)).count(),
                 issues: shown.iter().filter(|s| s.contains(name)).count(),
+                unclaimed: unclaimed(name),
             })
-            .filter(|count| count.changes + count.issues > 0)
+            .filter(|count| count.changes + count.issues + count.unclaimed > 0)
             .collect();
         let no_topic = Tally {
             changes: self.changes.iter().filter(|c| c.topics.is_empty()).count(),
             issues: shown.iter().filter(|s| s.is_empty()).count(),
+            unclaimed: self
+                .unclaimed
+                .iter()
+                .filter(|i| i.topics.is_empty())
+                .count(),
         };
         self.topics = counts;
         self.no_topic = no_topic;

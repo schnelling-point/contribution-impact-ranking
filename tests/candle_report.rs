@@ -24,7 +24,7 @@ use contribution_impact_ranking::relations::{self, Related, Relation, Relations}
 use contribution_impact_ranking::repeats::{ChangeCopies, Cut, FamilyRef, Repeats, Replaced};
 use contribution_impact_ranking::repo::{Branch, BranchCommit, Tree, WorkClone};
 use contribution_impact_ranking::report::{
-    self, BumpReport, BumpedDependency, Inputs, Report, TopicCount,
+    self, Alike, BumpReport, BumpedDependency, Inputs, Report, TopicCount,
 };
 use contribution_impact_ranking::scores::{Scorer, Tier};
 use contribution_impact_ranking::severity::Severity;
@@ -364,6 +364,243 @@ fn issues_list_the_pull_requests_that_fix_them() {
     assert!(right.contains(&format!("<p>{} Add experimental wgpu backend", link(3379))));
     assert!(right.contains("says so in its description"));
     assert!(row(&html, 3379).contains(">#344 +37 (body)</a>"));
+}
+
+#[test]
+fn issues_with_no_fix_are_listed_most_wanted_first() {
+    let (report, views) = views();
+    // Every open issue either has a fix among the open pull requests or is
+    // unclaimed, never both.
+    let fixed: BTreeSet<u64> = report.issues.iter().map(|i| i.number).collect();
+    let unclaimed: Vec<u64> = report.unclaimed.iter().map(|i| i.number).collect();
+    assert_eq!(fixed.len() + unclaimed.len(), report.open_issues);
+    assert!(unclaimed.iter().all(|n| !fixed.contains(n)));
+    // #346 (AMD support, 60 thumbs-up), #1177 (the model wishlist, 9 and
+    // 109 comments) and #2609 (wav2vec2, 8) have no pull request, and come
+    // by thumbs-up.
+    assert_eq!(unclaimed, [346, 1177, 2609]);
+    let wishlist = &report.unclaimed[1];
+    assert_eq!((wishlist.votes, wishlist.comments), (9, 109));
+    assert_eq!(wishlist.labels, ["help wanted"]);
+    assert!(wishlist.mentioned_by.is_empty() && wishlist.alike.is_empty());
+
+    let html = report::html(&report, &views).unwrap();
+    // The tab is in the bar with its count, and its section says the same.
+    assert!(
+        html.contains("<a href=\"#unclaimed\">Unclaimed issues <span class=\"count\">3</span></a>")
+    );
+    assert!(html.contains("<h2>Open issues with no fix: <span class=\"shown\">3</span></h2>"));
+    assert_eq!(report.open_issues, 9);
+    assert!(html.contains("In all, 3 of the 9 open issues have no fix waiting; 3 have thumbs-up"));
+    let start = html.find("<section id=\"unclaimed\"").unwrap();
+    let section = &html[start..start + html[start..].find("</section>").unwrap()];
+    let rows: Vec<u64> = section
+        .split("<tr id=\"issue-")
+        .skip(1)
+        .map(|row| row[..row.find('"').unwrap()].parse().unwrap())
+        .collect();
+    assert_eq!(rows, unclaimed);
+    // Each row carries what the columns sort by, and says who opened it,
+    // when, and its labels.
+    assert!(section.contains("data-order=\"1\" data-votes=\"9\" data-comments=\"109\""));
+    assert!(section.contains("opened 3 years ago by LaurentMazare &middot; help wanted"));
+    assert!(section.contains("<time datetime=\"2023-10-25\">2023-10-25</time>"));
+    // The overview counts them and lists the first few, by thumbs-up.
+    assert!(html.contains(
+        "<a href=\"#unclaimed\">3 open issues</a> have no fix in any open pull request; 3 of \
+         them have thumbs-up, and 0 may close without a change</li>"
+    ));
+    let wanted = &html[html.find("Wanted, with no fix").unwrap()..];
+    let wanted = &wanted[..wanted.find("</ul>").unwrap()];
+    let listed: Vec<u64> = wanted
+        .split("<a class=\"title\" href=\"#issue-")
+        .skip(1)
+        .map(|a| a[..a.find('"').unwrap()].parse().unwrap())
+        .collect();
+    assert_eq!(listed, unclaimed);
+    assert!(wanted.contains("60 thumbs-up &#xb7; 28 comments"));
+    // The topics table counts unclaimed issues apart from those with a fix.
+    assert!(html.contains("<th scope=\"col\">Unclaimed issues</th>"));
+    let wished: usize =
+        report.topics.iter().map(|t| t.unclaimed).sum::<usize>() + report.no_topic.unclaimed;
+    assert!(wished >= unclaimed.len());
+    // The JSON and the CSV carry the same list, in the same order.
+    let json: serde_json::Value = serde_json::from_str(&report.json().unwrap()).unwrap();
+    let numbers: Vec<u64> = json["unclaimed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers, unclaimed);
+    let csv = report::unclaimed_csv(&report);
+    let mut lines = csv.split("\r\n");
+    let header = fields(lines.next().unwrap());
+    assert_eq!(&header[..3], ["number", "title", "url"]);
+    assert_eq!(header.len(), 15);
+    let from_csv: Vec<Vec<String>> = lines.filter(|l| !l.is_empty()).map(fields).collect();
+    assert!(from_csv.iter().all(|row| row.len() == header.len()));
+    let csv_numbers: Vec<&str> = from_csv.iter().map(|row| row[0].as_str()).collect();
+    assert_eq!(csv_numbers, ["346", "1177", "2609"]);
+    assert_eq!(from_csv[1][6..9], ["9", "109", "help wanted"]);
+    // None of the three may close: all have thumbs-up. #2609 has been
+    // quiet since 2024-11-11, two years before the snapshot.
+    assert!(report.unclaimed.iter().all(|i| i.may_close.is_empty()));
+    let wav2vec2 = &report.unclaimed[2];
+    assert_eq!(wav2vec2.quiet_days, 749);
+    assert!(!wav2vec2.question);
+    assert!(section.contains("<time datetime=\"2024-11-11\">2024-11-11</time></td></tr>"));
+    assert!(html.contains("0 <span class=\"tag\">may close</span> without a change"));
+    // With none that may close, there is no toggle to offer.
+    assert!(!html.contains("id=\"only-close\""));
+}
+
+#[test]
+fn a_report_of_chosen_changes_links_what_it_leaves_out_to_github() {
+    // The same edits as above, in a report of #3458 alone: the unclaimed
+    // list is still the whole backlog, #3458 is on the page, and #4110,
+    // which fixes #3985, is not, so #3985 is linked to GitHub.
+    let (report, views) = built_editing(&[3458], &candle_config(), |items, _| {
+        let pr = items.iter_mut().find(|i| i.number == 3458).unwrap();
+        pr.body
+            .push_str("\n\nRelated to #2609, which this doesn't close.");
+        let issue = items.iter_mut().find(|i| i.number == 2609).unwrap();
+        issue.title = "wav2vec2 accelerator device support".into();
+    });
+    let (whole, _) = built(&[]);
+    assert_eq!(report.unclaimed.len(), whole.unclaimed.len());
+    assert!(report.change(4110).is_none() && report.change(3458).is_some());
+    let issue = report.unclaimed.iter().find(|i| i.number == 2609).unwrap();
+    assert_eq!(issue.mentioned_by, [3458]);
+    assert!(issue.alike.iter().any(|a| a.number == 3985 && a.fixed));
+    let html = report::html(&report, &views).unwrap();
+    let row = &html[html.find("<tr id=\"issue-2609\"").unwrap()..];
+    let row = &row[..row.find("</tr>").unwrap()];
+    assert!(row.contains("mentioned, not fixed, by <a href=\"#pr-3458\">#3458</a>"));
+    assert!(row.contains(
+        "title like <a href=\"https://github.com/huggingface/candle/issues/3985\">#3985</a>"
+    ));
+    // Scoped the other way, #3458 is off the page and #3985 is on it.
+    let (report, views) = built_editing(&[4110], &candle_config(), |items, _| {
+        let pr = items.iter_mut().find(|i| i.number == 3458).unwrap();
+        pr.body
+            .push_str("\n\nRelated to #2609, which this doesn't close.");
+        let issue = items.iter_mut().find(|i| i.number == 2609).unwrap();
+        issue.title = "wav2vec2 accelerator device support".into();
+    });
+    let html = report::html(&report, &views).unwrap();
+    let row = &html[html.find("<tr id=\"issue-2609\"").unwrap()..];
+    let row = &row[..row.find("</tr>").unwrap()];
+    assert!(row.contains(
+        "mentioned, not fixed, by <a href=\"https://github.com/huggingface/candle/pull/3458\">#3458</a>"
+    ));
+    assert!(row.contains("title like <a href=\"#issue-3985\">#3985</a>"));
+}
+
+#[test]
+fn a_question_asks_and_a_negated_auxiliary_reports() {
+    use contribution_impact_ranking::report::is_question;
+    for title in [
+        "Is there a way to print tensor while debugging?",
+        "How to load LoRA adapter along with the GGUF model",
+        "Can I add Qwen Instruct models",
+        "Any plan to support exl2 quantization",
+        "Model support: wav2vec2?",
+    ] {
+        assert!(is_question(title), "{title:?}");
+    }
+    for title in [
+        "Can't loop over model implementation based off examples more than N times",
+        "Does not build on aarch64 with the cuda feature",
+        "Cannot find tensor weight",
+        "Demo showing how to load in candle computer vision model using webcam",
+        "When the batch is empty, matmul panics",
+        "Model support: wav2vec2",
+    ] {
+        assert!(!is_question(title), "{title:?}");
+    }
+}
+
+#[test]
+fn a_quiet_issue_with_no_thumbs_up_that_is_a_question_may_close() {
+    // #2609 loses its thumbs-up and becomes a question: quiet for two
+    // years, unanswered and unwanted, it may close without a change. #346
+    // stays quiet for only a few months, so it may not.
+    let (report, views) = built_editing(&[], &candle_config(), |items, _| {
+        let issue = items.iter_mut().find(|i| i.number == 2609).unwrap();
+        issue.thumbs_up = 0;
+        issue.title = "Any plan to support wav2vec2?".into();
+    });
+    let issue = report.unclaimed.iter().find(|i| i.number == 2609).unwrap();
+    assert!(issue.question);
+    assert_eq!(
+        issue.may_close,
+        [
+            "quiet for 2 years",
+            "a question",
+            "no thumbs-up or comments"
+        ]
+    );
+    let amd = report.unclaimed.iter().find(|i| i.number == 346).unwrap();
+    assert!(amd.quiet_days < 365 && amd.may_close.is_empty());
+    let html = report::html(&report, &views).unwrap();
+    let row = &html[html.find("<tr id=\"issue-2609\"").unwrap()..];
+    let row = &row[..row.find("</tr>").unwrap()];
+    // Its new title no longer matches the add-model rule.
+    assert!(row.starts_with("<tr id=\"issue-2609\" data-topics=\"\" data-close=\"1\""));
+    assert!(row.contains("Any plan to support wav2vec2? <span class=\"tag\">may close</span><br>"));
+    assert!(row.contains("may close: quiet for 2 years, a question, no thumbs-up or comments"));
+    assert!(html.contains(
+        "<input type=\"checkbox\" id=\"only-close\"> Only the <span class=\"close-count\">1</span> \
+         that may close"
+    ));
+    let csv = report::unclaimed_csv(&report);
+    let line = csv.split("\r\n").find(|l| l.starts_with("2609,")).unwrap();
+    let row = fields(line);
+    assert_eq!(
+        &row[12..],
+        [
+            "749",
+            "yes",
+            "quiet for 2 years, a question, no thumbs-up or comments"
+        ]
+    );
+}
+
+#[test]
+fn an_unclaimed_issue_names_what_mentions_it_and_what_its_title_is_like() {
+    // #3458 comes to mention wav2vec2's issue without fixing it, and
+    // #2609's title becomes like #3985's, which #4110 fixes.
+    let (report, views) = built_editing(&[], &candle_config(), |items, _| {
+        let pr = items.iter_mut().find(|i| i.number == 3458).unwrap();
+        pr.body
+            .push_str("\n\nRelated to #2609, which this doesn't close.");
+        let issue = items.iter_mut().find(|i| i.number == 2609).unwrap();
+        issue.title = "wav2vec2 accelerator device support".into();
+    });
+    let issue = report.unclaimed.iter().find(|i| i.number == 2609).unwrap();
+    assert_eq!(issue.mentioned_by, [3458]);
+    assert_eq!(
+        issue.alike,
+        [Alike {
+            number: 3985,
+            words: vec!["accelerator".into(), "device".into()],
+            fixed: true,
+        }]
+    );
+    // A mention is not a fix: #2609 stays unclaimed and #3458 inherits
+    // nothing from it.
+    assert!(report.issues.iter().all(|i| i.number != 2609));
+    assert!(report.change(3458).unwrap().votes.through.is_empty());
+    let html = report::html(&report, &views).unwrap();
+    let row = &html[html.find("<tr id=\"issue-2609\"").unwrap()..];
+    let row = &row[..row.find("</tr>").unwrap()];
+    assert!(row.contains("mentioned, not fixed, by <a href=\"#pr-3458\">#3458</a>"));
+    assert!(row.contains(
+        "title like <a href=\"#issue-3985\">#3985</a> (accelerator, device), which has a fix \
+         waiting"
+    ));
+    assert!(html.contains("1 is mentioned by an open pull request, and 1 has a title like"));
 }
 
 #[test]
@@ -1606,7 +1843,7 @@ fn a_change_has_the_topics_of_the_issues_it_fixes() {
     }
     let text = report::text(&report);
     assert!(
-        text.contains("topics (pull requests and issues): "),
+        text.contains("topics (pull requests, issues with a fix and unclaimed issues): "),
         "{text}"
     );
     let kv = report
@@ -1615,8 +1852,8 @@ fn a_change_has_the_topics_of_the_issues_it_fixes() {
         .find(|t| t.name == "model-abstraction/kv-cache")
         .unwrap();
     assert!(text.contains(&format!(
-        "model-abstraction/kv-cache {} and {}",
-        kv.changes, kv.issues
+        "model-abstraction/kv-cache {}, {} and {}",
+        kv.changes, kv.issues, kv.unclaimed
     )));
 }
 
@@ -1687,6 +1924,7 @@ fn the_page_opens_on_the_first_reviews_then_the_topics() {
         name: "wishes".into(),
         changes: 0,
         issues: 2,
+        unclaimed: 0,
     });
     let html = report::html(&report, &views).unwrap();
     // The page has these tabs, in this order, each with its own section.
@@ -1703,6 +1941,7 @@ fn the_page_opens_on_the_first_reviews_then_the_topics() {
             "review",
             "together",
             "reach",
+            "unclaimed",
             "checks",
             "graph",
             "duplicates",

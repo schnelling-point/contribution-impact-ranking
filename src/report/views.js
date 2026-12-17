@@ -159,6 +159,8 @@
   // The page's lists, shown or hidden for the topic. Only a new topic
   // needs this, so it runs once per topic.
   let filtered;
+  // What else to do once the topic filter has hidden and shown its rows.
+  const afterFilter = [];
   function filter() {
     if (filtered === state.topic) return;
     filtered = state.topic;
@@ -194,6 +196,7 @@
       else n = [...where.querySelectorAll('[data-topics]')].filter((el) => !el.hidden).reduce((sum, el) => sum + weight(el), 0);
       c.textContent = state.topic && !c.closest('nav') ? n + ' of ' + c.dataset.total : String(n);
     }
+    for (const f of afterFilter) f();
   }
 
   // State, kept in the URL: #tab=graph&topic=core-training&pr=3668.
@@ -231,6 +234,13 @@
       const item = target.closest('[data-topics]');
       const issue = target.closest('[data-issue-topics]');
       if ((item && !shows(item)) || (issue && !has(issue.dataset.issueTopics))) setTopic(null, false);
+      // A row that the "may close" toggle hides: lift the toggle.
+      const row = target.closest('tr[id^="issue-"]');
+      const only = document.getElementById('only-close');
+      if (row && only && only.checked && !row.hasAttribute('data-close')) {
+        only.checked = false;
+        only.dispatchEvent(new Event('change'));
+      }
       // A term in the closed help: open it, since the contents of a closed
       // details element have no box to scroll to.
       for (let d = target.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
@@ -517,7 +527,8 @@
     note.hidden = !t;
     if (t) {
       note.replaceChildren('Topic ', h('b', {}, t.name), ': ', t.changes + ' of ' + NUMBERS.length + ' pull requests, ' +
-        t.issues + ' of ' + Object.keys(V.issues).length + ' issues. ',
+        t.issues + ' of ' + Object.keys(V.issues).length + ' issues with a fix, ' +
+        (t.unclaimed || 0) + ' of ' + (V.unclaimed || 0) + ' unclaimed. ',
       h('button', { type: 'button', class: 'link', onclick: () => setTopic(null) }, 'Show all topics'));
     }
   }
@@ -745,6 +756,42 @@
     if (!plan || !box) return;
     box.replaceChildren();
     add(box, [planDiagram(plan)]);
+  }
+
+  // Tables whose columns sort (the unclaimed issues): a heading's button
+  // orders the rows by that column, high first, and pressed again, low
+  // first. Rows keep their written order as the tie-break.
+  for (const table of document.querySelectorAll('table.sortable')) {
+    const body = table.tBodies[0];
+    const heads = [...table.querySelectorAll('th[data-key]')];
+    for (const th of heads) {
+      const button = th.querySelector('button.sort');
+      if (!button) continue;
+      button.addEventListener('click', () => {
+        const key = th.dataset.key;
+        const dir = th.getAttribute('aria-sort') === 'descending' ? 1 : -1;
+        for (const other of heads) {
+          other.setAttribute('aria-sort', other === th ? (dir < 0 ? 'descending' : 'ascending') : 'none');
+          other.querySelector('.arrow').textContent = other === th ? (dir < 0 ? ' \u2193' : ' \u2191') : '';
+        }
+        const rows = [...body.rows];
+        rows.sort((a, b) => (Number(a.dataset[key]) - Number(b.dataset[key])) * dir || Number(a.dataset.order) - Number(b.dataset.order));
+        body.append(...rows);
+      });
+    }
+  }
+
+  // "Only the N that may close": the unclaimed issues' toggle hides the
+  // other rows while it is on. Its N is the rows the topic filter leaves.
+  const onlyClose = document.getElementById('only-close');
+  if (onlyClose) {
+    const table = onlyClose.closest('section').querySelector('table.issues');
+    const count = onlyClose.parentElement.querySelector('.close-count');
+    const recount = () => {
+      count.textContent = String(table.querySelectorAll('tbody tr[data-close]:not([hidden])').length);
+    };
+    onlyClose.addEventListener('change', () => table.classList.toggle('close-only', onlyClose.checked));
+    afterFilter.push(recount);
   }
 
   // Tabs and topic links keep the chosen PR, and links to another view

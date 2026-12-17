@@ -239,17 +239,20 @@ pub fn text(report: &Report) -> String {
     let mut topics: Vec<String> = report
         .topics
         .iter()
-        .map(|t| format!("{} {} and {}", t.name, t.changes, t.issues))
+        .map(|t| format!("{} {}, {} and {}", t.name, t.changes, t.issues, t.unclaimed))
         .collect();
     topics.push(format!(
-        "(none) {} and {}",
-        report.no_topic.changes, report.no_topic.issues
+        "(none) {}, {} and {}",
+        report.no_topic.changes, report.no_topic.issues, report.no_topic.unclaimed
     ));
     // Subtopic names contain a slash, so the two counts are joined with
     // "and" rather than written as 3/4.
     line(
         &mut out,
-        &format!("topics (pull requests and issues): {}", topics.join(", ")),
+        &format!(
+            "topics (pull requests, issues with a fix and unclaimed issues): {}",
+            topics.join(", ")
+        ),
     );
     let machine_tally: Vec<String> = machine_tally
         .iter()
