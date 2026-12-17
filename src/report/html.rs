@@ -35,7 +35,6 @@ use crate::views::Views;
 use crate::workgraph::Stack;
 
 use anyhow::Result;
-use jiff::Timestamp;
 use serde::Serialize;
 
 /// The page's script. It draws the views from the `#views-data` JSON into
@@ -2249,11 +2248,6 @@ fn issues(out: &mut String, report: &Report) {
     let _ = writeln!(out, "</table></div>\n</section>");
 }
 
-/// A change's effective size and review time: `21 lines, 3 min`. When some
-/// of its lines count for less than source, as a vendored kernel's do, its
-/// raw line counts and its lines by class follow: `0 lines, 1 min (+322
-/// -232: generated 554 at 0)`. For a stacked change, these count only its
-/// own commits, as its size does.
 /// The unclaimed issues: open issues that no open pull request fixes, the
 /// most wanted first, as a table whose columns sort. Each row says who
 /// opened it and when, its labels and topics, the open pull requests that
@@ -2307,11 +2301,13 @@ fn unclaimed(out: &mut String, report: &Report) {
         let _ = writeln!(out, "</section>");
         return;
     }
-    let _ = writeln!(
-        out,
-        "<p class=\"only-close\"><label><input type=\"checkbox\" id=\"only-close\"> Only the \
-         {closable} that may close</label></p>"
-    );
+    if closable > 0 {
+        let _ = writeln!(
+            out,
+            "<p class=\"only-close\"><label><input type=\"checkbox\" id=\"only-close\"> Only the \
+             <span class=\"close-count\">{closable}</span> that may close</label></p>"
+        );
+    }
     let column = |key: &str, name: &str, small: &str, sorted: bool| {
         format!(
             "<th scope=\"col\" class=\"num\" data-key=\"{key}\" aria-sort=\"{}\"><button \
@@ -2334,9 +2330,8 @@ fn unclaimed(out: &mut String, report: &Report) {
         column("age", "Opened", "oldest first", false),
         column("quiet", "Quiet since", "longest first", false),
     );
-    let now = report.synced_at.unwrap_or_else(Timestamp::now);
     for (i, issue) in report.unclaimed.iter().enumerate() {
-        let days = (now - issue.created_at).as_hours().max(0) / 24;
+        let days = issue.age_days;
         let mut notes = vec![format!(
             "opened {} by {}",
             ago(days),
@@ -2421,6 +2416,11 @@ fn ago(days: i64) -> String {
     }
 }
 
+/// A change's effective size and review time: `21 lines, 3 min`. When some
+/// of its lines count for less than source, as a vendored kernel's do, its
+/// raw line counts and its lines by class follow: `0 lines, 1 min (+322
+/// -232: generated 554 at 0)`. For a stacked change, these count only its
+/// own commits, as its size does.
 fn size_note(report: &Report, change: &ChangeReport) -> String {
     let at_least = if change.partial { "at least " } else { "" };
     let note = format!(
@@ -3760,8 +3760,8 @@ table.issues tbody tr:first-child td { border-top: none; }
 table.issues td.issue { overflow: hidden; text-overflow: ellipsis; }
 table.issues td.issue small { color: var(--muted); }
 table.issues td.num time { color: var(--muted); font-variant-numeric: tabular-nums; }
-table.issues.only-close tbody tr:not([data-close]) { display: none; }
-.only-close { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+table.issues.close-only tbody tr:not([data-close]) { display: none; }
+p.only-close { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 @media (max-width: 760px) {
   table.issues col.c-votes { width: 64px; }
   table.issues col.c-opened { width: 88px; }

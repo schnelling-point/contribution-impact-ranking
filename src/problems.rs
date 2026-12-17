@@ -25,8 +25,10 @@ const RARE_AT_LEAST: usize = 3;
 const COMMON: &[&str] = &[
     "a",
     "add",
+    "all",
     "an",
     "and",
+    "any",
     "are",
     "as",
     "at",
@@ -36,10 +38,12 @@ const COMMON: &[&str] = &[
     "by",
     "can",
     "cannot",
+    "could",
     "crash",
     "crashes",
-    "doesn",
+    "different",
     "does",
+    "doesn",
     "don",
     "error",
     "errors",
@@ -48,9 +52,12 @@ const COMMON: &[&str] = &[
     "fails",
     "failure",
     "feature",
+    "first",
     "fix",
     "for",
     "from",
+    "gives",
+    "good",
     "how",
     "if",
     "in",
@@ -59,6 +66,7 @@ const COMMON: &[&str] = &[
     "issue",
     "it",
     "its",
+    "like",
     "new",
     "no",
     "not",
@@ -71,9 +79,11 @@ const COMMON: &[&str] = &[
     "support",
     "t",
     "the",
+    "there",
     "to",
     "use",
     "using",
+    "way",
     "when",
     "with",
     "without",
@@ -81,16 +91,6 @@ const COMMON: &[&str] = &[
     "working",
     "works",
     "wrong",
-    "all",
-    "any",
-    "could",
-    "different",
-    "first",
-    "gives",
-    "good",
-    "like",
-    "there",
-    "way",
     "yet",
 ];
 
@@ -120,6 +120,35 @@ pub fn words(title: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The rare words of each title in `of`, in order: its words that are not
+/// [`COMMON`] and that at most [`RARE_AT_LEAST`] titles, or one in
+/// [`RARE_ONE_IN`] of them, use. `among` are the titles of every open
+/// issue, which decide what is rare. [`group`] and [`alike`] share this,
+/// so the two never disagree over which words are rare.
+fn rare_words<'a, 'b>(
+    of: impl IntoIterator<Item = &'a str>,
+    among: impl IntoIterator<Item = &'b str>,
+) -> Vec<BTreeSet<String>> {
+    let mut held: BTreeMap<String, usize> = BTreeMap::new();
+    let mut count = 0;
+    for title in among {
+        count += 1;
+        for word in words(title) {
+            *held.entry(word).or_default() += 1;
+        }
+    }
+    let rare = RARE_AT_LEAST.max(count / RARE_ONE_IN);
+    of.into_iter()
+        .map(|title| {
+            words(title)
+                .into_iter()
+                .filter(|word| !COMMON.contains(&word.as_str()))
+                .filter(|word| held.get(word).is_none_or(|&n| n <= rare))
+                .collect()
+        })
+        .collect()
+}
+
 /// Groups `issues`, given as (number, title, the changes that fix it),
 /// into problems, ordered by each problem's first issue. `titles` are the
 /// titles of every open issue, which decide which words are rare.
@@ -127,25 +156,7 @@ pub fn group<'a>(
     issues: &[(u64, &str, Vec<u64>)],
     titles: impl IntoIterator<Item = &'a str>,
 ) -> Vec<Problem> {
-    let mut held: BTreeMap<String, usize> = BTreeMap::new();
-    let mut count = 0;
-    for title in titles {
-        count += 1;
-        for word in words(title) {
-            *held.entry(word).or_default() += 1;
-        }
-    }
-    let rare = RARE_AT_LEAST.max(count / RARE_ONE_IN);
-    let rare_words: Vec<BTreeSet<String>> = issues
-        .iter()
-        .map(|(_, title, _)| {
-            words(title)
-                .into_iter()
-                .filter(|word| !COMMON.contains(&word.as_str()))
-                .filter(|word| held.get(word).is_none_or(|&n| n <= rare))
-                .collect()
-        })
-        .collect();
+    let rare_words = rare_words(issues.iter().map(|(_, title, _)| *title), titles);
 
     // Join issues that share a fix and a rare word.
     let mut root: Vec<usize> = (0..issues.len()).collect();
@@ -204,25 +215,7 @@ pub fn alike<'a>(
     issues: &[(u64, &str)],
     titles: impl IntoIterator<Item = &'a str>,
 ) -> Vec<(u64, u64, Vec<String>)> {
-    let mut held: BTreeMap<String, usize> = BTreeMap::new();
-    let mut count = 0;
-    for title in titles {
-        count += 1;
-        for word in words(title) {
-            *held.entry(word).or_default() += 1;
-        }
-    }
-    let rare = RARE_AT_LEAST.max(count / RARE_ONE_IN);
-    let rare_words: Vec<BTreeSet<String>> = issues
-        .iter()
-        .map(|(_, title)| {
-            words(title)
-                .into_iter()
-                .filter(|word| !COMMON.contains(&word.as_str()))
-                .filter(|word| held.get(word).is_none_or(|&n| n <= rare))
-                .collect()
-        })
-        .collect();
+    let rare_words = rare_words(issues.iter().map(|(_, title)| *title), titles);
     let mut pairs = Vec::new();
     for i in 0..issues.len() {
         for j in i + 1..issues.len() {

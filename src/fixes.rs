@@ -161,7 +161,7 @@ impl Finder {
         if let Some(change) = &item.change {
             texts.extend(change.commits.iter().map(|c| c.headline.as_str()));
             for issue in &change.closes {
-                if issue.repo.eq_ignore_ascii_case(&self.repo) {
+                if issue.repo == self.repo {
                     numbers.insert(issue.number);
                 }
             }

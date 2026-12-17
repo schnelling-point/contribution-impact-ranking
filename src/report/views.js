@@ -231,6 +231,13 @@
       const item = target.closest('[data-topics]');
       const issue = target.closest('[data-issue-topics]');
       if ((item && !shows(item)) || (issue && !has(issue.dataset.issueTopics))) setTopic(null, false);
+      // A row that the "may close" toggle hides: lift the toggle.
+      const row = target.closest('tr[id^="issue-"]');
+      const only = document.getElementById('only-close');
+      if (row && only && only.checked && !row.hasAttribute('data-close')) {
+        only.checked = false;
+        only.dispatchEvent(new Event('change'));
+      }
       // A term in the closed help: open it, since the contents of a closed
       // details element have no box to scroll to.
       for (let d = target.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
@@ -772,12 +779,18 @@
   }
 
   // "Only the N that may close": the unclaimed issues' toggle hides the
-  // other rows while it is on.
+  // other rows while it is on. Its N is the rows the topic filter leaves.
   const onlyClose = document.getElementById('only-close');
   if (onlyClose) {
-    onlyClose.addEventListener('change', () => {
-      onlyClose.closest('section').querySelector('table.issues').classList.toggle('only-close', onlyClose.checked);
-    });
+    const table = onlyClose.closest('section').querySelector('table.issues');
+    const count = onlyClose.parentElement.querySelector('.close-count');
+    const recount = () => {
+      count.textContent = String(table.querySelectorAll('tbody tr[data-close]:not([hidden])').length);
+    };
+    onlyClose.addEventListener('change', () => table.classList.toggle('close-only', onlyClose.checked));
+    document.getElementById('topic').addEventListener('change', () => setTimeout(recount, 0));
+    window.addEventListener('hashchange', () => setTimeout(recount, 0));
+    recount();
   }
 
   // Tabs and topic links keep the chosen PR, and links to another view

@@ -451,6 +451,32 @@ fn issues_with_no_fix_are_listed_most_wanted_first() {
     assert!(!wav2vec2.question);
     assert!(section.contains("<time datetime=\"2024-11-11\">2024-11-11</time></td></tr>"));
     assert!(html.contains("0 <span class=\"tag\">may close</span> without a change"));
+    // With none that may close, there is no toggle to offer.
+    assert!(!html.contains("id=\"only-close\""));
+}
+
+#[test]
+fn a_question_asks_and_a_negated_auxiliary_reports() {
+    use contribution_impact_ranking::report::is_question;
+    for title in [
+        "Is there a way to print tensor while debugging?",
+        "How to load LoRA adapter along with the GGUF model",
+        "Can I add Qwen Instruct models",
+        "Any plan to support exl2 quantization",
+        "Model support: wav2vec2?",
+    ] {
+        assert!(is_question(title), "{title:?}");
+    }
+    for title in [
+        "Can't loop over model implementation based off examples more than N times",
+        "Does not build on aarch64 with the cuda feature",
+        "Cannot find tensor weight",
+        "Demo showing how to load in candle computer vision model using webcam",
+        "When the batch is empty, matmul panics",
+        "Model support: wav2vec2",
+    ] {
+        assert!(!is_question(title), "{title:?}");
+    }
 }
 
 #[test]
@@ -482,7 +508,10 @@ fn a_quiet_issue_with_no_thumbs_up_that_is_a_question_may_close() {
     assert!(row.starts_with("<tr id=\"issue-2609\" data-topics=\"\" data-close=\"1\""));
     assert!(row.contains("Any plan to support wav2vec2? <span class=\"tag\">may close</span><br>"));
     assert!(row.contains("may close: quiet for 2 years, a question, no thumbs-up or comments"));
-    assert!(html.contains("<input type=\"checkbox\" id=\"only-close\"> Only the 1 that may close"));
+    assert!(html.contains(
+        "<input type=\"checkbox\" id=\"only-close\"> Only the <span class=\"close-count\">1</span> \
+         that may close"
+    ));
     let csv = report::unclaimed_csv(&report);
     let line = csv.split("\r\n").find(|l| l.starts_with("2609,")).unwrap();
     let row = fields(line);
@@ -1772,7 +1801,7 @@ fn a_change_has_the_topics_of_the_issues_it_fixes() {
     }
     let text = report::text(&report);
     assert!(
-        text.contains("topics (pull requests and issues): "),
+        text.contains("topics (pull requests, issues with a fix and unclaimed issues): "),
         "{text}"
     );
     let kv = report
@@ -1781,8 +1810,8 @@ fn a_change_has_the_topics_of_the_issues_it_fixes() {
         .find(|t| t.name == "model-abstraction/kv-cache")
         .unwrap();
     assert!(text.contains(&format!(
-        "model-abstraction/kv-cache {} and {}",
-        kv.changes, kv.issues
+        "model-abstraction/kv-cache {}, {} and {}",
+        kv.changes, kv.issues, kv.unclaimed
     )));
 }
 

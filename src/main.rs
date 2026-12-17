@@ -171,8 +171,8 @@ enum Command {
         /// The snapshot file. Defaults to data/<owner>-<name>.sqlite.
         #[arg(long)]
         db: Option<PathBuf>,
-        /// The directory to write index.html, report.csv and report.json
-        /// to. Defaults to data/<owner>-<name>-report.
+        /// The directory to write index.html, report.csv, unclaimed.csv
+        /// and report.json to. Defaults to data/<owner>-<name>-report.
         #[arg(long)]
         out: Option<PathBuf>,
         /// Output of `together --json --branch NAME --build`, one file per

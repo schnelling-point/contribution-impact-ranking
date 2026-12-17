@@ -56,10 +56,11 @@ pub struct Report {
     pub endpoints: BTreeMap<String, usize>,
     /// The reported changes, newest first.
     pub changes: Vec<ChangeReport>,
-    /// For each topic, how many reported changes have it and how many
-    /// issues are shown under it. Topics with neither are left out.
+    /// For each topic, how many reported changes have it, how many issues
+    /// are shown under it, and how many unclaimed issues it has. Topics
+    /// with none of the three are left out.
     pub topics: Vec<TopicCount>,
-    /// How many reported changes and issues have no topic.
+    /// How many reported changes, issues and unclaimed issues have no topic.
     pub no_topic: Tally,
     /// The open issues that reported changes fix, by number.
     pub issues: Vec<IssueReport>,
@@ -385,6 +386,8 @@ pub struct UnclaimedIssue {
     /// Other open issues whose titles are alike (see
     /// [`problems::alike`]), which may report the same thing.
     pub alike: Vec<Alike>,
+    /// Days since it was opened, at the snapshot's time.
+    pub age_days: i64,
     /// Days since anything happened on it (its last update), at the
     /// snapshot's time.
     pub quiet_days: i64,
@@ -402,15 +405,26 @@ pub struct UnclaimedIssue {
 /// closed without a change (see [`UnclaimedIssue::may_close`]).
 pub const STALE_DAYS: i64 = 365;
 
-/// Whether `title` asks something rather than reports or requests it.
+/// Whether `title` asks something rather than reports or requests it: it
+/// ends in a question mark, opens with a question word or an auxiliary
+/// ("How to", "Is there", "Can I") that is not negated ("Can't load",
+/// "Does not build" report something), or asks for plans or a way.
 pub fn is_question(title: &str) -> bool {
-    static QUESTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"(?i)\?\s*$|^\W*(how|what|why|where|when|which|is|are|does|do|can|could|should|would|any|anyone|has|have|will)\b|\bhow to\b|\bany (plans?|ideas?|way|chance|interest)\b",
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static ASKS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\?\s*$|^\W*(how|what|why|where|which|is|are|does|do|can|could|should|would|any|anyone|has|have|will)\b|\bany (plans?|ideas?|way|chance|interest)\b",
         )
         .unwrap()
     });
-    QUESTION.is_match(title)
+    static NEGATED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)^\W*(is|are|does|do|can|could|should|would|has|have|will)(n't|'t|\s+not)\b",
+        )
+        .unwrap()
+    });
+    title.trim_end().ends_with('?') || (ASKS.is_match(title) && !NEGATED.is_match(title))
 }
 
 /// Why an issue may be closed without a change: see
@@ -915,6 +929,21 @@ impl Report {
             }
         }
 
+        // Every open issue that any open change fixes, taken before
+        // `numbers` narrows what the report shows: the unclaimed list is
+        // about the whole backlog, whatever the report is of.
+        let fixed_by_any_open: BTreeSet<u64> = reports
+            .iter()
+            .filter(|change| {
+                changes
+                    .get(&change.number)
+                    .is_some_and(|c| c.state == ItemState::Open)
+            })
+            .flat_map(|change| change.votes.through.iter())
+            .filter(|inherited| inherited.issue.repo == repo && inherited.votes.is_some())
+            .map(|inherited| inherited.issue.number)
+            .collect();
+
         let shown: Vec<u64> = related_changes
             .iter()
             .filter(|item| reported(item, inputs.numbers))
@@ -969,7 +998,7 @@ impl Report {
         }
         // The open issues no open change fixes, with the open changes that
         // mention them and the open issues their titles are like.
-        let fixed_numbers: BTreeSet<u64> = fixed_issues.iter().map(|i| i.number).collect();
+        let fixed_numbers = fixed_by_any_open;
         let open_issues: Vec<&Item> = {
             let mut open: Vec<&Item> = issues
                 .values()
@@ -1006,7 +1035,7 @@ impl Report {
             .map(|issue| {
                 let mut mentioned_by = mentioned.remove(&issue.number).unwrap_or_default();
                 mentioned_by.sort_unstable();
-                mentioned_by.dedup();
+                let age_days = (now - issue.created_at).as_hours().max(0) / 24;
                 let quiet_days = (now - issue.updated_at).as_hours().max(0) / 24;
                 let question = is_question(&issue.title);
                 UnclaimedIssue {
@@ -1022,6 +1051,7 @@ impl Report {
                     topics: topics_of_issue(issue.number),
                     mentioned_by,
                     alike: alike.remove(&issue.number).unwrap_or_default(),
+                    age_days,
                     quiet_days,
                     question,
                     may_close: may_close(issue, quiet_days, question),

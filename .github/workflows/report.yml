@@ -627,7 +627,12 @@ jobs:
               mkdir -p "kept/$slug"
               got=true
               for file in index.html report.csv unclaimed.csv report.json; do
-                curl -fsSL --retry 3 "${site%/}/$slug/$file" -o "kept/$slug/$file" || got=false
+                if ! curl -fsSL --retry 3 "${site%/}/$slug/$file" -o "kept/$slug/$file"; then
+                  rm -f "kept/$slug/$file"
+                  # Only the page is needed to keep a target; a page from
+                  # before a file existed has none of it to keep.
+                  [ "$file" = index.html ] && got=false
+                fi
               done
               if [ "$got" = "true" ]; then
                 mkdir -p "reports/$slug"
