@@ -456,6 +456,48 @@ fn issues_with_no_fix_are_listed_most_wanted_first() {
 }
 
 #[test]
+fn a_report_of_chosen_changes_links_what_it_leaves_out_to_github() {
+    // The same edits as above, in a report of #3458 alone: the unclaimed
+    // list is still the whole backlog, #3458 is on the page, and #4110,
+    // which fixes #3985, is not, so #3985 is linked to GitHub.
+    let (report, views) = built_editing(&[3458], &candle_config(), |items, _| {
+        let pr = items.iter_mut().find(|i| i.number == 3458).unwrap();
+        pr.body
+            .push_str("\n\nRelated to #2609, which this doesn't close.");
+        let issue = items.iter_mut().find(|i| i.number == 2609).unwrap();
+        issue.title = "wav2vec2 accelerator device support".into();
+    });
+    let (whole, _) = built(&[]);
+    assert_eq!(report.unclaimed.len(), whole.unclaimed.len());
+    assert!(report.change(4110).is_none() && report.change(3458).is_some());
+    let issue = report.unclaimed.iter().find(|i| i.number == 2609).unwrap();
+    assert_eq!(issue.mentioned_by, [3458]);
+    assert!(issue.alike.iter().any(|a| a.number == 3985 && a.fixed));
+    let html = report::html(&report, &views).unwrap();
+    let row = &html[html.find("<tr id=\"issue-2609\"").unwrap()..];
+    let row = &row[..row.find("</tr>").unwrap()];
+    assert!(row.contains("mentioned, not fixed, by <a href=\"#pr-3458\">#3458</a>"));
+    assert!(row.contains(
+        "title like <a href=\"https://github.com/huggingface/candle/issues/3985\">#3985</a>"
+    ));
+    // Scoped the other way, #3458 is off the page and #3985 is on it.
+    let (report, views) = built_editing(&[4110], &candle_config(), |items, _| {
+        let pr = items.iter_mut().find(|i| i.number == 3458).unwrap();
+        pr.body
+            .push_str("\n\nRelated to #2609, which this doesn't close.");
+        let issue = items.iter_mut().find(|i| i.number == 2609).unwrap();
+        issue.title = "wav2vec2 accelerator device support".into();
+    });
+    let html = report::html(&report, &views).unwrap();
+    let row = &html[html.find("<tr id=\"issue-2609\"").unwrap()..];
+    let row = &row[..row.find("</tr>").unwrap()];
+    assert!(row.contains(
+        "mentioned, not fixed, by <a href=\"https://github.com/huggingface/candle/pull/3458\">#3458</a>"
+    ));
+    assert!(row.contains("title like <a href=\"#issue-3985\">#3985</a>"));
+}
+
+#[test]
 fn a_question_asks_and_a_negated_auxiliary_reports() {
     use contribution_impact_ranking::report::is_question;
     for title in [

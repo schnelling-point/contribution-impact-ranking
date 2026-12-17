@@ -2348,15 +2348,38 @@ fn unclaimed(out: &mut String, report: &Report) {
         }
         let mut notes: Vec<String> = notes.iter().map(|note| esc(note)).collect();
         if !issue.mentioned_by.is_empty() {
-            notes.push(format!(
-                "mentioned, not fixed, by {}",
-                links(&issue.mentioned_by)
-            ));
+            // A report of chosen changes leaves the others off the page, and
+            // the unclaimed list is about every open one: link those to
+            // GitHub.
+            let mentioned: Vec<String> = (issue.mentioned_by.iter())
+                .map(|&n| {
+                    if report.change(n).is_some() {
+                        link(n)
+                    } else {
+                        format!(
+                            "<a href=\"https://github.com/{}/pull/{n}\">#{n}</a>",
+                            esc(&report.repository)
+                        )
+                    }
+                })
+                .collect();
+            notes.push(format!("mentioned, not fixed, by {}", mentioned.join(", ")));
         }
         for like in &issue.alike {
+            // An unclaimed issue is on this tab, and a fixed one on the
+            // Issues tab when its fix is in the report; otherwise GitHub.
+            let on_page = !like.fixed || report.issues.iter().any(|i| i.number == like.number);
+            let href = if on_page {
+                format!("#issue-{}", like.number)
+            } else {
+                format!(
+                    "https://github.com/{}/issues/{}",
+                    esc(&report.repository),
+                    like.number
+                )
+            };
             notes.push(format!(
-                "title like <a href=\"#issue-{}\">#{}</a> ({}), which {}",
-                like.number,
+                "title like <a href=\"{href}\">#{}</a> ({}), which {}",
                 like.number,
                 esc(&like.words.join(", ")),
                 if like.fixed {
