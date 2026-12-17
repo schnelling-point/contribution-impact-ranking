@@ -1,0 +1,473 @@
+# Target config for huggingface/text-embeddings-inference (TEI). Validate
+# it with:
+#
+#   cargo run -- check-config targets/huggingface-text-embeddings-inference.toml \
+#       --repo ../text-embeddings-inference --rev origin/main
+#
+# targets/huggingface-candle.toml documents the schema; this file explains
+# only the choices that are TEI's own.
+#
+# TEI is a server: the router (router/) takes HTTP and gRPC requests, core/
+# tokenizes, queues and batches them, and backends/ runs the model with
+# Candle (backends/candle), ONNX Runtime (backends/ort) or a Python server
+# over gRPC (backends/python). Only the Candle backend has a model per file.
+
+[repository]
+owner = "huggingface"
+name = "text-embeddings-inference"
+branch = "main"
+about = "Text Embeddings Inference, Hugging Face's server for embedding, reranking and classification models."
+
+# End points. Models are the Candle backend's files; the ONNX and Python
+# backends each run every architecture from one place.
+#
+# Each backend is one end point. The Candle backend's is its lib.rs, where
+# it picks a model, rather than the whole of backends/candle: a directory
+# would contain the models, and every model change would edit two end
+# points. Its layers and kernels (layers/, flash_attn.rs) stay shared
+# source, as candle-nn is in Candle.
+#
+# Candle itself is pinned by git revision in the root Cargo.toml's
+# [patch.crates-io]. backends/candle/src is where a Candle change would
+# reach into TEI, through `candle`, `candle-nn`, `candle-transformers` and
+# `candle-flash-attn`. The other candle-* crates (cublaslt, layer-norm,
+# rotary, index-select-cu, flash-attn-v1) come from crates.io, not from
+# huggingface/candle.
+
+[endpoints.models]
+paths = ["backends/candle/src/models/*"]
+exclude = ["backends/candle/src/models/mod.rs"]
+
+[endpoints.backends]
+paths = ["backends/candle/src/lib.rs", "backends/ort", "backends/python"]
+
+# The two servers a request comes in through.
+[endpoints.apis]
+paths = ["router/src/http", "router/src/grpc"]
+
+# Types: see Candle's file for the rule conditions.
+
+# A new model registers in models/mod.rs, is picked in the backend's lib.rs
+# and router/src/lib.rs, and gets its tests, snapshots and a line in the
+# supported models table.
+[[types.model-add]]
+adds = "models"
+allow_edits = [
+  "backends/candle/src/models/mod.rs",
+  "backends/candle/src/lib.rs",
+  "backends/candle/tests/**",
+  "router/src/lib.rs",
+  "docs/source/en/supported_models.md",
+  "README.md",
+]
+
+[[types.model-change]]
+match = "all"
+files = "existing"
+paths = ["backends/candle/src/models/**", "backends/candle/tests/**"]
+
+# A new backend crate, or an image for a new device (Dockerfile-neuron).
+# Not `adds = "backends"`: the backends are named one by one above, so a
+# new directory under backends/ wouldn't be one.
+[[types.backend]]
+match = "any"
+files = "new"
+paths = ["backends/*/Cargo.toml", "Dockerfile-*"]
+
+# Candle's layers, attention and CUDA kernels, shared by the models.
+[[types.layers-kernels]]
+match = "any"
+paths = [
+  "backends/candle/src/layers/**",
+  "backends/candle/src/flash_attn.rs",
+  "backends/candle/src/alibi.rs",
+  "backends/candle/src/compute_cap.rs",
+]
+
+[[types.ort]]
+match = "any"
+paths = ["backends/ort/**"]
+
+[[types.python]]
+match = "any"
+paths = ["backends/python/**", "backends/grpc-client/**", "backends/proto/**"]
+
+# What every backend shares: the Backend trait, picking a backend and dtype.
+[[types.backend-core]]
+match = "any"
+paths = ["backends/core/**", "backends/src/**"]
+
+# Tokenizing, queueing and batching, and downloading models.
+[[types.serving-core]]
+match = "any"
+paths = ["core/**"]
+
+# The public interfaces: HTTP routes and types, the gRPC service and its
+# proto, and the command line in router/src/main.rs.
+[[types.api]]
+match = "any"
+paths = ["router/src/http/**", "router/src/grpc/**", "proto/**", "router/src/main.rs"]
+
+# Starting up: reading the model's configs, choosing its pooling and
+# prompts, logging and metrics.
+[[types.router]]
+match = "any"
+paths = [
+  "router/src/lib.rs",
+  "router/src/logging*",
+  "router/src/prometheus.rs",
+  "router/src/shutdown.rs",
+]
+
+# A title that claims a speedup. Bodies aren't read, as in Candle.
+[[types.perf]]
+title = '(?i:optimi[sz]|faster|speed-?up|throughput|latency|\bperf\b|stalls?)|\d(\.\d+)?x\b'
+
+[[types.tests]]
+match = "all"
+paths = ["**/tests/**", "load_tests/**", "integration_tests/**", "backends/ort/src/tests.rs"]
+
+# Images, CI, the build and its dependencies.
+[[types.infra]]
+match = "all"
+paths = [
+  ".github/**",
+  "**/Cargo.toml",
+  "Cargo.lock",
+  "Dockerfile*",
+  "*.sh",
+  "Makefile",
+  "flake.*",
+  "rust-toolchain.toml",
+  "**/requirements*.txt",
+  "**/pyproject.toml",
+  "**/*.lock",
+]
+
+[[types.infra]]
+match = "any"
+paths = ["**/Cargo.toml", "Cargo.lock", "**/pyproject.toml"]
+title = '(?i)^bump\b|\(deps\)|^upgrade\b'
+
+[[types.docs]]
+match = "all"
+paths = ["docs/**", "**/*.md"]
+
+# Fixes, by title, as in Candle. TEI's fixes are mostly wrong embeddings or
+# scores and servers that panic or fail to start, and most of its titles
+# say which.
+[fixes]
+title = '(?i)\b(bug|hot)?fix(es|ed|ing)?\b|^\W*([\w./() -]*:\s*)?(return(s|ing)?\s+\S+\s+instead of|reject|validate|honou?r|bound|guard|enforce|preserve|keep|accept)\b|\binstead of (panick?ing|panics?|crash\w*|aborting)\b|\b(nans?|panic(s|king)?|crash(es)?|wrong|incorrect(ly)?|broken|corrupt\w*|skipp?(ing|ed|s)?|mismatch\w*)\b'
+title_not = '(?i)^\W*(feat|add(s|ed)?)\b|\badds? [^,;]{0,40}\bsupport\b'
+outside = ["**/tests", "load_tests", "integration_tests", "**/*.md", "docs", ".github"]
+default = "breaks"
+
+# Wrong embeddings or scores: dropped heads and modules, lost precision,
+# reordered results, inputs that are changed or ignored.
+[fixes.severity.wrong-results]
+title = '(?i)\b(wrong|incorrect(ly)?|nans?|skipp?(ing|ed|s)?|preserve[sd]?|keeps?|ignor(e|es|ed|ing)|lowercase|order|precision|mismatch\w*|tied|weights|heads?|dense|position ids)\b'
+body = '(?i)\b(wrong|incorrect|different)( \w+){0,2} (results?|values?|outputs?|embeddings?|scores?|logits)\b|\b(silently|nans?|discrepanc\w*|corrupt\w*)\b'
+
+[fixes.severity.breaks]
+title = '(?i)\b(compil(e|es|ing|ation)|builds?|link(s|ing|er)|leak\w*|deadlock\w*|hang(s|ing)?|crash\w*|segfault\w*|sigill|stalls?|fallback|unexpected\w*|fail\w*|start(s|up)?|loads?|missing)\b'
+body = '(?i)\b(panic\w*|crash\w*|segfault\w*|sigill|deadlock\w*|hangs?|leak\w*|fail(s|ed|ing)? to (build|compile|start|load|run)|out of memory|abort\w*)\b'
+
+[fixes.severity.error-handling]
+title = '(?i)\b(errors?|invalid_argument|reject\w*|validat\w*|enforce\w*|limit|panic\w*|messages?|names?)\b'
+body = '(?i)\b(return(s|ing)? an? errors?|instead of panick?ing|validat\w*|reject\w*)\b'
+
+[fixes.severity.minor]
+# Traces, logs and metrics: "Honor OTEL_RESOURCE_ATTRIBUTES ...".
+title = '(?i)\b(warnings?|clippy|lints?|typos?|spelling|cosmetic|formatting|otel\w*|opentelemetry|traces?|tracing|logs?|logging|metrics)\b'
+
+# Hardware TEI images are built for and tested on.
+[claims]
+hardware = [
+  "A10G", "A100", "B200", "B300", "GB200", "H20", "H100", "H200", "L4", "L40S",
+  "T4", "V100", "Jetson", "Orin", "Blackwell", "Hopper", "Ampere", "Turing",
+  "Ada Lovelace", "RTX 3090", "RTX 4090", "RTX 5090",
+  "MI250", "MI300X", "Radeon", "EPYC", "Ryzen",
+  "Apple Silicon", "M1", "M2", "M3", "M4",
+  "Xeon", "Graviton", "Gaudi", "Inferentia", "Trainium",
+]
+
+# Topics. TEI's own labels say almost nothing (bug, enhancement), so these
+# read types, paths and titles. Model support requests are its most voted
+# issues, so the models come first: requests and additions, then problems
+# with a model, then the kinds of output a model gives (reranking and
+# classification; sparse and multi-vector).
+
+[[topics.add-model]]
+types = ["model-add"]
+
+# "Support for BAAI/bge-m3 model", "Support jinaai/jina-embeddings-v3",
+# "Any plan to support qwen3 reranker model", "KaLM embeddings support",
+# "new model ...". Not support for hardware, a dtype, an API, a task or a
+# feature.
+[[topics.add-model]]
+title = '(?i)^(feature request:\s*)?(add(ing)?\s+)?(support|supports|supporting)\b|\badd(ing)? support\b|\b(plan to|can|requesting to|suggest) support(ing)?\b|\bsupport\s*[?!]*$|^new model\b|\bsupport for architecture\b|\bmodel support\b|^serv(e|ing)\b.*\bmodels?\b'
+title_not = '(?i)\b(gpus?|cuda|blackwell|hopper|volta|turing|ampere|amd|rocm|npu|gaudi|hpu|neuron|metal|bf(loat)?16|fp16|int8|compute capability|sm_?\d+|b300|jetson|vera|rubin|ipv6|alts|grpc|api|lora|tokenized|batch|cpu|docker|image|priorit\w*|health|device|prompts?|routes?|flag|classification|pipeline)\b'
+
+# A model the Candle backend gains, by its PR title ("Add SigLIP model",
+# "Add EmbeddingGemma 2").
+[[topics.add-model]]
+kind = "change"
+title = '(?i)^(feat\S*\s*)?add(s|ing)?\b.*\b(model|embed\w*|reranker)\b'
+title_not = '(?i)\b(backend|flag|tests?|benchmark|device|bf16|api|compatib\w*|support for (cuda|metal))\b'
+
+# Model families with several open requests and pull requests each, so the
+# votes they share add up in one place: bge-m3's are mostly for its sparse
+# and multi-vector outputs, jina's for v3's LoRA adapters. A subtopic's
+# rules don't require its topic's, so each leaves out reports of a problem
+# (model-bug's), as "Qwen3-Embedding-8B produces NaN embeddings" is.
+[[topics."add-model/bge-m3"]]
+title = '(?i)bge-?m3'
+title_not = '(?i)\b(fails?|failed|errors?|panic|nans?|incorrect|degraded|different|cannot|can.t|throughput|benchmark|serving|threshold)\b'
+
+[[topics."add-model/jina"]]
+title = '(?i)\bjina'
+title_not = '(?i)\b(fails?|failed|errors?|panic|nans?|incorrect|api)\b'
+
+[[topics."add-model/qwen3"]]
+title = '(?i)qwen3|qwen-?3'
+title_not = '(?i)\b(fails?|failed|errors?|panic|nans?|incorrect|imports?)\b'
+
+[[topics."add-model/gemma"]]
+title = '(?i)gemma'
+
+[[topics."add-model/stella"]]
+title = '(?i)stella'
+title_not = '(?i)\b(fails?|failed|errors?|panic|nans?|incorrect|inflated|doesn.t|maximum token)\b'
+
+# Images and documents: CLIP, SigLIP, VLMs, visual embedding models.
+[[topics."add-model/multimodal"]]
+title = '(?i)\b(vl|vlms?|vision\w*|visuali[sz]ed|images? embed\w*|image embedding|clip|siglip|colpali|multi-?modal|modernvbert)\b'
+
+[[topics.model-bug]]
+kind = "change"
+types = ["model-change"]
+title = '(?i)\b(fix(es|ed|ing)?|bugs?|wrong|incorrect(ly)?|broken|nans?|panic(s|king)?|crash(es)?|errors?|fail(s|ing|ure)?|mismatch|keep|preserve)\b'
+
+# An issue or PR that names a Candle model and a problem.
+[[topics.model-bug]]
+mentions = "models"
+mentions_not = ["dense"]
+title = '(?i)\b(fix(es|ed|ing)?|bugs?|wrong|incorrect(ly)?|broken|nans?|panic(s|king)?|crash(es)?|errors?|fail(s|ed|ing|ure)?|mismatch|doesn.t|does not|cannot|can.t|start error|degraded|different results)\b'
+
+# Issues about a named model that aren't requests for it: "Numerical issues
+# with gte-large-en-v1.5", "Could not start backend: ...".
+[[topics.model-bug]]
+kind = "issue"
+title = '(?i)\b(nans?|panic|could not start|cannot find tensor|numerical|incorrect|inflated|doesn.t match|different results|start error|fail(s|ed)? (in|to)|unable to (deploy|load|serve))\b'
+
+# Rerankers, classifiers and the other tasks besides embedding: /rerank,
+# /predict, cross-encoders, classification heads, masked language models.
+[[topics.rerank-classify]]
+title = '(?i)rerank\w*|cross-?encod\w*|classif\w*|/predict|\bpredict\b|label2id|0-shot|zero-shot|masked language|token-classification|sequence classifier'
+
+# Sparse and multi-vector outputs: SPLADE, bge-m3's lexical weights, BM42,
+# ColBERT. Most of bge-m3's votes are for these, not for its dense output.
+[[topics.sparse-multivector]]
+title = '(?i)splade|sparse|lexical|\bbm42\b|colbert|multi-?vector|late interaction|token embeddings'
+
+# Pooling, normalizing, prompts and the Dense and Matryoshka modules that
+# Sentence Transformers configs add after the model.
+[[topics.pooling-outputs]]
+title = '(?i)pooling|\bcls\b|normali[sz]\w*|prompt\w*|\bdense\b|matryoshka|\bmrl\b|dimensions?|static ?embedding|embeddings? output|raw binary'
+
+[[topics.tokenization]]
+paths = ["core/src/tokenization.rs"]
+
+[[topics.tokenization]]
+title = '(?i)tokeni[sz]\w*|truncat\w*|input length|max.?input|position ids|token ids|lowercase|do_lower_case|post.?processor|\btokens?\b'
+
+[[topics.batching-queue]]
+paths = ["core/src/queue.rs", "core/src/infer.rs"]
+
+[[topics.batching-queue]]
+title = '(?i)batch\w*|queue\w*|warm-?up|padd(ed|ing)|scheduling|priorit\w*|concurren\w*|channel capacity'
+
+# Finding and downloading weights and ONNX files.
+[[topics.model-loading]]
+paths = ["core/src/download.rs"]
+
+[[topics.model-loading]]
+title = '(?i)download\w*|hf.?hub|lora|adapters?|content-range|artifactory|onnx (files?|exports?|weights)|safetensors|model path|local path|cannot find tensor|tokenizer\.json|mount'
+
+[[topics.http-api]]
+paths = ["router/src/http"]
+
+[[topics.http-api]]
+title = '(?i)openai|cohere|\bhttp\b|/embed\w*|/rerank|/predict|routes?|\burl\b|axum|swagger|openapi|cors|\bapi\b|ipv6|address already in use|connection reset|\bport\b|0\.0\.0\.0|\b2mb\b'
+
+# An endpoint of TEI's, not a hosted service's.
+[[topics.http-api]]
+title = '(?i)\bendpoints?\b'
+title_not = '(?i)\b(inference|serverless|ai|sagemaker) endpoints?\b'
+
+[[topics.grpc]]
+paths = ["router/src/grpc", "proto", "load_tests/load_grpc*"]
+
+[[topics.grpc]]
+title = '(?i)grpc|tonic|protobuf|\balts\b'
+
+# Hardware: GPU generations and compute capabilities, other accelerators,
+# and CPU builds. Blackwell, Hopper and Jetson requests come in as image
+# and compute-capability changes.
+[[topics.hardware]]
+paths = ["backends/candle/src/compute_cap.rs", "Dockerfile*", "*-entrypoint.sh"]
+
+[[topics.hardware]]
+machines = ["cuda", "metal"]
+
+[[topics.hardware]]
+title = '(?i)\b(gpus?|cuda|cublas\w*|nvidia|blackwell|hopper|ampere|turing|volta|ada|vera|rubin|b[23]00|h[12]0+|t4|g4dn|jetson|sm_?\d+|compute.?cap\w*|amd|rocm|npu|gaudi|hpu|habana|neuron|inferentia|metal|mps|apple|cpu|target-cpu|native|sigill|avx\w*|mkl|onnx runtime|aarch64|arm64|multi.?gpu|device id)\b|\bsupport \d+\b|\bsm\d+'
+
+# Speed and memory.
+[[topics.performance]]
+types = ["perf"]
+
+[[topics.performance]]
+title = '(?i)\b(faster|speed-?ups?|slow(er|ly|down)?|perf(ormance)?|optimi[sz]\w*|latency|throughput|bench(mark)?(s|ing)?|flash.?attention|flash-attn|varlen|fused|fusion|fuse|memory|radix\w*|serialization overhead|stalls?|takes minutes)\b'
+
+[[topics.dtypes]]
+title = '(?i)\b(bf(loat)?16|fp16|f16|half precision|int8|quanti[sz]\w*|fp8|data type|dtype)\b'
+
+# Panics and crashes on bad input, and request validation.
+[[topics.robustness]]
+title = '(?i)\b(panic\w*|crash\w*|abort\w*|sigill|segfault|validat\w*|invalid\w*|reject\w*|unknown|overflow|leak\w*|vulnerabilit\w*|bounds?)\b'
+
+[[topics.observability]]
+paths = ["router/src/logging", "router/src/logging.rs", "router/src/prometheus.rs"]
+
+[[topics.observability]]
+title = '(?i)otel|opentelemetry|tracing|traces?|spans?|logging|logs?|metrics|prometheus|health'
+
+[[topics.python-backend]]
+types = ["python"]
+
+[[topics.python-backend]]
+title = '(?i)python backend|\bpython\b'
+
+[[topics.onnx]]
+types = ["ort"]
+
+[[topics.onnx]]
+title = '(?i)onnx|\bort\b'
+
+[[topics.code-structure]]
+title = '(?i)\b(refactor(s|ed|ing)?|streamline|reorgani[sz]\w*|restructur\w*|simplif(y|ies)|mov(e|es|ed|ing)|renam(e|es|ed|ing)|clean.?up)\b'
+title_not = '(?i)\(deps\)|^bump\b'
+
+[[topics.docs]]
+types = ["docs"]
+
+[[topics.docs]]
+title = '(?i)\b(docs?|documentation|readme|typos?|guide|helm)\b'
+
+[[topics.build-and-ci]]
+types = ["infra"]
+title_not = '(?i)^bump\b|\(deps\)'
+
+[[topics.build-and-ci]]
+title = '(?i)\bci\b|workflows?|github actions|\b(build|building) (fail\w*|errors?|guide)\b|\bbuild failed\b|(failed|cannot|local) build\w*|docker\w*|(cpu|cuda|turing|mirror|base|container|pre-built) images?|\bimage (version|tags?)|containers?|compil(e|es|ing|ation)|linking|\buv\b|nix'
+
+[[topics.dependencies]]
+authors = ["dependabot"]
+
+[[topics.dependencies]]
+labels = ["dependencies"]
+
+[[topics.dependencies]]
+title = '(?i)^bump\b|\(deps\)|\bdeps\b|dependenc(y|ies)|^upgrade\b'
+
+# Machines. TEI selects devices by Cargo feature; only CUDA and Metal have
+# code of their own. `mkl` and `accelerate` pick a BLAS, as in Candle.
+[machines.cuda]
+cfg = ['feature = "cuda"', 'feature = "flash-attn"', 'feature = "flash-attn-v1"']
+paths = [
+  "backends/candle/src/flash_attn.rs",
+  "backends/candle/src/compute_cap.rs",
+  "backends/candle/src/layers/cublaslt.rs",
+  "Dockerfile-cuda",
+  "Dockerfile-cuda-all",
+  "cuda-entrypoint.sh",
+  "cuda-all-entrypoint.sh",
+]
+
+[machines.metal]
+cfg = ['feature = "metal"']
+
+[size]
+lines_per_hour = 400
+one_review = 400
+
+# Candle's insta snapshots are long lists of numbers.
+[size.tests]
+weight = 0.25
+paths = ["**/tests", "load_tests", "integration_tests", "backends/ort/src/tests.rs"]
+
+[size.docs]
+weight = 0.25
+paths = ["**/*.md", "docs"]
+
+# Code and specs generated from the protos and the HTTP routes.
+[size.generated]
+weight = 0
+paths = [
+  "backends/grpc-client/src/pb",
+  "backends/python/server/text_embeddings_server/pb",
+  "router/src/grpc/pb",
+  "docs/openapi.json",
+  "**/*.snap",
+  "**/*.lock",
+  "Cargo.lock",
+  "flake.lock",
+]
+
+# Careful files: the Backend trait every backend implements, the batching
+# queue and inference loop every request goes through, and the gRPC
+# contract clients compile against. Not backends/src/lib.rs or
+# router/src/lib.rs, which a new option or model usually passes through: a
+# fifth and a third of the open pull requests change them.
+[risk]
+careful = [
+  "backends/core/src/lib.rs",
+  "core/src/infer.rs",
+  "core/src/queue.rs",
+  "proto/tei.proto",
+]
+wide = 0.1
+small = 50
+low_types = ["infra", "docs", "tests"]
+# Each backend runs every model of its kind. So a new model, which is
+# picked in the Candle backend's lib.rs, goes to the standard lane, not
+# the fast one as in Candle.
+depended_on = ["backends"]
+
+# Drafts wait. A performance change needs its own measurements.
+[lanes]
+unbatched = ["perf"]
+
+[lanes.waiting]
+drafts = true
+labels = ["duplicate", "invalid", "wontfix"]
+
+[rank]
+votes = 2
+conflicts = 1
+replaced = 1
+hours = 1
+fixes_first = "breaks"
+radius = 1
+
+[rank.severity]
+wrong-results = 8
+breaks = 4
+error-handling = 2
+minor = 1
+
+[repeats]
+skip = ["tests", "docs", "generated"]
+similarity = 0.6
+min_tokens = 40
