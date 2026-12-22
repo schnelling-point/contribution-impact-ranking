@@ -245,8 +245,8 @@ pub fn text(report: &Report) -> String {
         "(none) {}, {} and {}",
         report.no_topic.changes, report.no_topic.issues, report.no_topic.unclaimed
     ));
-    // Subtopic names contain a slash, so the two counts are joined with
-    // "and" rather than written as 3/4.
+    // Subtopic names contain a slash, so the three counts are joined with
+    // "and" rather than written as 3/4/5.
     line(
         &mut out,
         &format!(

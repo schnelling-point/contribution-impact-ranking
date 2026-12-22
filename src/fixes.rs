@@ -113,6 +113,27 @@ pub fn shown(text: &str) -> Cow<'_, str> {
     COMMENT.replace_all(text, "")
 }
 
+/// The texts of `item` that a reference to an issue counts in, each with
+/// where it is from: the title, the description as Markdown shows it, and
+/// the commit headlines. An HTML comment in the description is left out
+/// for fixes and mentions alike: pull request templates keep "Fixes #..."
+/// instructions there, which no one sees.
+fn texts(item: &Item) -> Vec<(How, Cow<'_, str>)> {
+    let mut texts = vec![
+        (How::Title, Cow::Borrowed(item.title.as_str())),
+        (How::Body, shown(&item.body)),
+    ];
+    if let Some(change) = &item.change {
+        texts.extend(
+            change
+                .commits
+                .iter()
+                .map(|c| (How::Commit, Cow::Borrowed(c.headline.as_str()))),
+        );
+    }
+    texts
+}
+
 /// Finds references to one repository's issues and pull requests.
 pub struct Finder {
     repo: String,
@@ -156,24 +177,20 @@ impl Finder {
     /// #12"), which a reader looking for unclaimed work wants to know.
     pub fn mentions(&self, item: &Item, is_issue: impl Fn(u64) -> bool) -> Vec<u64> {
         let mut numbers: BTreeSet<u64> = BTreeSet::new();
-        let body = shown(&item.body);
-        let mut texts = vec![item.title.as_str(), &body];
         if let Some(change) = &item.change {
-            texts.extend(change.commits.iter().map(|c| c.headline.as_str()));
             for issue in &change.closes {
-                if issue.repo == self.repo {
+                if issue.repo == self.repo && issue.number != item.number {
                     numbers.insert(issue.number);
                 }
             }
         }
-        for text in texts {
+        for (_, text) in texts(item) {
             numbers.extend(
-                self.references(text)
+                self.references(&text)
                     .map(|(_, _, n)| n)
                     .filter(|n| *n != item.number && is_issue(*n)),
             );
         }
-        numbers.retain(|n| *n != item.number);
         numbers.into_iter().collect()
     }
 
@@ -194,20 +211,10 @@ impl Finder {
             repo: self.repo.clone(),
             number,
         };
-        let mut texts = vec![(How::Title, item.title.as_str())];
-        texts.push((How::Body, &item.body));
-        if let Some(change) = &item.change {
-            texts.extend(
-                change
-                    .commits
-                    .iter()
-                    .map(|c| (How::Commit, c.headline.as_str())),
-            );
-        }
-        for (how, text) in texts {
+        for (how, text) in texts(item) {
             let numbers = match how {
-                How::Title if bare_titles => self.references(text).map(|(_, _, n)| n).collect(),
-                _ => self.fixed_in(text, how == How::Body),
+                How::Title if bare_titles => self.references(&text).map(|(_, _, n)| n).collect(),
+                _ => self.fixed_in(&text, how == How::Body),
             };
             for number in numbers {
                 if number != item.number && is_issue(number) {
@@ -639,5 +646,25 @@ mod tests {
         let fixed: Vec<u64> = fixed(&item).into_iter().map(|(n, _)| n).collect();
         assert!(fixed.contains(&14) && fixed.contains(&18));
         assert!(!fixed.contains(&12));
+    }
+
+    #[test]
+    fn a_reference_in_an_html_comment_is_neither_a_fix_nor_a_mention() {
+        // A pull request template's instructions, left in place.
+        let item = item(
+            "Add the model",
+            "<!-- Fixes #41 -->\nSome text.\n<!--\nRelated to #42.\n-->\nFixes #43.",
+            &[],
+            &[],
+        );
+        let finder = Finder::new("o/n");
+        assert_eq!(fixed(&item), [(43, How::Body)]);
+        assert_eq!(finder.mentions(&item, |n| n < 90), [43]);
+        assert!(
+            finder
+                .claims(&item, |n| n < 90)
+                .iter()
+                .all(|f| f.issue.number == 43)
+        );
     }
 }

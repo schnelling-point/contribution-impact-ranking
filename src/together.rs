@@ -249,6 +249,18 @@ pub fn branch_order(report: &Report, merge: &[u64]) -> Vec<u64> {
     order(merge.to_vec(), |n| n, &direct)
 }
 
+/// The topics a scope may name: those with an open pull request. The
+/// report's topics also count the ones with only issues, whose plan would
+/// be empty.
+pub fn topics_with_changes(report: &Report) -> Vec<&str> {
+    report
+        .topics
+        .iter()
+        .filter(|t| t.changes > 0)
+        .map(|t| t.name.as_str())
+        .collect()
+}
+
 /// A scope of the first `first` changes for each review lane that has
 /// any.
 pub fn lanes(report: &Report, first: usize) -> Vec<Scope> {

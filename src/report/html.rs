@@ -2274,24 +2274,20 @@ fn unclaimed(out: &mut String, report: &Report) {
         out,
         "<section id=\"unclaimed\" class=\"tab\">\n<h2>Open issues with no fix: \
          <span class=\"shown\">{n}</span></h2>\n<p class=\"intro\">Open issues that no open pull \
-         request closes, or says it fixes in its title, description or commits. GitHub's own \
-         search for issues without a linked pull request misses the ones a pull request only \
-         names in its text; this list doesn't. The most wanted come first: by thumbs-up, then \
-         comments, then the oldest. A column's heading sorts by it. An issue that an open pull \
-         request mentions without fixing says so, and so does one whose title is like another \
-         open issue's, which may report the same thing.</p>\n\
-         <p>In all, {n} of the {} open {} no fix waiting; {voted} {} thumbs-up, {mentioned} \
+         request claims: none closes it, names it in its title, or says it fixes it in its \
+         description or commits. GitHub's own search for issues without a linked pull request \
+         misses the ones a pull request only names in its text; this list doesn't. The most \
+         wanted come first: by thumbs-up, then comments, then the oldest. A column's heading \
+         sorts by it. An issue that an open pull request mentions only in its description, \
+         which leaves it unclaimed, says so, and so does one whose title is like another open \
+         issue's, which may report the same thing.</p>\n\
+         <p>{}; {voted} {} thumbs-up, {mentioned} \
          {} mentioned by an open pull request, and {like_fixed} {} a title like an issue that \
          does have a fix. {closable} <span class=\"tag\">may close</span> without a change: \
          quiet for a year or more with no thumbs-up, and a question, or without comments, or \
          opened by an account that is gone. Someone still has to decide; this says where to \
          look first.</p>",
-        report.open_issues,
-        if report.open_issues == 1 {
-            "issue has"
-        } else {
-            "issues have"
-        },
+        no_fix_waiting(n, report.open_issues),
         if voted == 1 { "has" } else { "have" },
         if mentioned == 1 { "is" } else { "are" },
         if like_fixed == 1 { "has" } else { "have" },
@@ -2304,13 +2300,14 @@ fn unclaimed(out: &mut String, report: &Report) {
     if closable > 0 {
         let _ = writeln!(
             out,
-            "<p class=\"only-close\"><label><input type=\"checkbox\" id=\"only-close\"> Only the \
+            "<p class=\"only-close\"><label><input type=\"checkbox\" id=\"only-close\" \
+             autocomplete=\"off\"> Only the \
              <span class=\"close-count\">{closable}</span> that may close</label></p>"
         );
     }
-    let column = |key: &str, name: &str, small: &str, sorted: bool| {
+    let column = |key: &str, name: &str, small: &str, sorted: bool, class: &str| {
         format!(
-            "<th scope=\"col\" class=\"num\" data-key=\"{key}\" aria-sort=\"{}\"><button \
+            "<th scope=\"col\" class=\"{class}\" data-key=\"{key}\" aria-sort=\"{}\"><button \
              type=\"button\" class=\"sort\" title=\"Sort by {}\">{name}<span class=\"arrow\" \
              aria-hidden=\"true\">{}</span></button><small>{small}</small></th>",
             if sorted { "descending" } else { "none" },
@@ -2320,15 +2317,15 @@ fn unclaimed(out: &mut String, report: &Report) {
     };
     let _ = writeln!(
         out,
-        "<table class=\"issues sortable\">\n<colgroup><col>\
-         <col class=\"c-votes\"><col class=\"c-votes\"><col class=\"c-opened\">\
+        "<table class=\"rows issues sortable\">\n<colgroup><col>\
+         <col class=\"c-count\"><col class=\"c-count\"><col class=\"c-opened\">\
          <col class=\"c-opened\"></colgroup>\n\
          <thead><tr><th scope=\"col\" class=\"pr\">Issue<small>who, when, and what else \
          touches it</small></th>{}{}{}{}</tr></thead>\n<tbody>",
-        column("votes", "Thumbs-up", "on the issue", true),
-        column("comments", "Comments", "on the issue", false),
-        column("age", "Opened", "oldest first", false),
-        column("quiet", "Quiet since", "longest first", false),
+        column("votes", "Thumbs-up", "on the issue", true, "num"),
+        column("comments", "Comments", "on the issue", false, "num"),
+        column("age", "Opened", "oldest first", false, "num date"),
+        column("quiet", "Quiet since", "longest first", false, "num date"),
     );
     for (i, issue) in report.unclaimed.iter().enumerate() {
         let days = issue.age_days;
@@ -2407,8 +2404,8 @@ fn unclaimed(out: &mut String, report: &Report) {
              data-comments=\"{3}\" data-age=\"{days}\" data-quiet=\"{7}\"><td class=\"issue\">\
              <a href=\"{4}\">#{0}</a> {5}{tag}<br><small>{6}</small></td>\
              <td class=\"num\">{2}</td><td class=\"num\">{3}</td>\
-             <td class=\"num\"><time datetime=\"{opened}\">{opened}</time></td>\
-             <td class=\"num\"><time datetime=\"{quiet}\">{quiet}</time></td></tr>",
+             <td class=\"num date\"><time datetime=\"{opened}\">{opened}</time></td>\
+             <td class=\"num date\"><time datetime=\"{quiet}\">{quiet}</time></td></tr>",
             issue.number,
             topics_attr(issue.topics.iter().map(String::as_str)),
             issue.votes,
@@ -2422,13 +2419,25 @@ fn unclaimed(out: &mut String, report: &Report) {
     let _ = writeln!(out, "</tbody>\n</table>\n</section>");
 }
 
+/// "In all, 3 of the 9 open issues have no fix waiting": the noun goes
+/// with the open issues, the verb with how many are unclaimed.
+fn no_fix_waiting(unclaimed: usize, open: usize) -> String {
+    format!(
+        "In all, {unclaimed} of the {open} open {} {} no fix waiting",
+        if open == 1 { "issue" } else { "issues" },
+        if unclaimed == 1 { "has" } else { "have" }
+    )
+}
+
 /// `today`, `3 days ago`, `2 months ago`, `1 year ago`, `3 years ago`.
 fn ago(days: i64) -> String {
     match days {
         0 => "today".to_string(),
         1 => "yesterday".to_string(),
         2..=30 => format!("{days} days ago"),
-        31..=364 => match days / 30 {
+        // 360 to 364 days would be a twelfth month; they stay 11 months,
+        // since a year starts at 365.
+        31..=364 => match (days / 30).min(11) {
             1 => "1 month ago".to_string(),
             months => format!("{months} months ago"),
         },
@@ -3283,10 +3292,10 @@ fn help(out: &mut String, report: &Report) {
         (
             "unclaimed",
             "Unclaimed issue",
-            "An open issue that no open pull request fixes: none closes it through the source, \
-             and none says it fixes it in its title, description or commits. A pull request that \
-             only mentions the issue leaves it unclaimed, and the issue's row names that pull \
-             request. Two open issues whose titles share two or more rare words are noted as \
+            "An open issue that no open pull request claims: none closes it through the source, \
+             none names it in its title, and none says it fixes it in its description or \
+             commits. A pull request that mentions the issue only in its description leaves it \
+             unclaimed, and the issue's row names that pull request. Two open issues whose titles share two or more rare words are noted as \
              alike, since they may report the same thing; when one of them has a fix waiting, \
              that fix may close both. An issue quiet for a year or more with no thumbs-up that \
              is a question, has no comments, or was opened by an account that is gone may close \
@@ -3769,27 +3778,22 @@ table.fixes td.issue { background: var(--issue-bg); }
 table.fixes .fix { background: var(--fix-bg); text-align: right; }
 table.fixes td p { margin: 0 0 6px; }
 table.fixes tbody.problem { border-top: 2px solid var(--bg); }
-/* The unclaimed issues: a table like the review order's, whose columns sort. */
-table.issues { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; background: var(--card);
-  border: 1px solid var(--line); border-radius: 12px; }
-table.issues col.c-votes { width: 96px; }
+/* The unclaimed issues: the review order's table (class rows, above), whose columns sort. Its own
+   columns have their own names, so the review table's phone rules leave them alone. */
+table.issues col.c-count { width: 96px; }
 table.issues col.c-opened { width: 112px; }
-table.issues th { position: sticky; top: 44px; z-index: 5; text-align: left; vertical-align: bottom; padding: 8px 10px 6px;
-  background: var(--head); border-bottom: 1px solid var(--line); }
-table.issues th small { display: block; font-weight: 400; font-size: 11.5px; color: var(--muted); }
-table.issues th.num, table.issues td.num { text-align: right; }
-table.issues td { padding: 8px 10px; vertical-align: top; border-top: 1px solid var(--line); }
-table.issues tbody tr:first-child td { border-top: none; }
+table.issues th small { display: block; color: var(--muted); }
 table.issues td.issue { overflow: hidden; text-overflow: ellipsis; }
 table.issues td.issue small { color: var(--muted); }
 table.issues td.num time { color: var(--muted); font-variant-numeric: tabular-nums; }
 table.issues.close-only tbody tr:not([data-close]) { display: none; }
 p.only-close { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 @media (max-width: 760px) {
-  table.issues col.c-votes { width: 64px; }
-  table.issues col.c-opened { width: 88px; }
+  /* The two dates go, as the review table's radius and votes do, so the title keeps its room. */
+  table.issues col.c-opened { width: 0; }
+  table.issues .date { display: none; }
+  table.issues col.c-count { width: 64px; }
   table.issues th, table.issues td { padding: 6px 6px; }
-  table.issues th small { display: none; }
 }
 td.bump p { margin: 0 0 4px; }
 pre.printed { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; overflow: auto; max-height: 24em; margin: 4px 0 8px;
@@ -3896,6 +3900,39 @@ mod tests {
             esc("<b>\"x\" & 'y'</b> \u{2014} \u{2060}caf\u{e9}\u{7}"),
             "&lt;b&gt;&quot;x&quot; &amp; &#39;y&#39;&lt;/b&gt; &#x2014; &#x2060;caf&#xe9;&#xfffd;"
         );
+    }
+
+    #[test]
+    fn the_unclaimed_count_agrees_with_its_verb() {
+        assert_eq!(
+            no_fix_waiting(3, 9),
+            "In all, 3 of the 9 open issues have no fix waiting"
+        );
+        assert_eq!(
+            no_fix_waiting(1, 9),
+            "In all, 1 of the 9 open issues has no fix waiting"
+        );
+        assert_eq!(
+            no_fix_waiting(1, 1),
+            "In all, 1 of the 1 open issue has no fix waiting"
+        );
+        assert_eq!(
+            no_fix_waiting(0, 1),
+            "In all, 0 of the 1 open issue have no fix waiting"
+        );
+    }
+
+    #[test]
+    fn ago_never_says_twelve_months() {
+        assert_eq!(ago(0), "today");
+        assert_eq!(ago(1), "yesterday");
+        assert_eq!(ago(30), "30 days ago");
+        assert_eq!(ago(31), "1 month ago");
+        assert_eq!(ago(359), "11 months ago");
+        assert_eq!(ago(360), "11 months ago");
+        assert_eq!(ago(364), "11 months ago");
+        assert_eq!(ago(365), "1 year ago");
+        assert_eq!(ago(730), "2 years ago");
     }
 
     #[test]
