@@ -370,7 +370,7 @@ types = ["infra"]
 title_not = '(?i)^bump\b|\(deps\)'
 
 [[topics.build-and-ci]]
-title = '(?i)\bci\b|workflows?|github actions|\b(build|building) (fail\w*|errors?|guide)\b|\bbuild failed\b|(failed|cannot|local) build\w*|docker\w*|(cpu|cuda|turing|mirror|base|container|pre-built) images?|\bimage (version|tags?)|containers?|compil(e|es|ing|ation)|linking|\buv\b|nix'
+title = '(?i)\bci\b|workflows?|github actions|\b(build|building) (fail\w*|errors?|guide)\b|\bbuild failed\b|(failed|cannot|local) build\w*|docker\w*|(cpu|cuda|turing|mirror|base|container|pre-built) images?|\bimage (version|tags?)|containers?|compil(e|es|ing|ation)|linking|\buv\b|\bnix\b'
 
 [[topics.dependencies]]
 authors = ["dependabot"]

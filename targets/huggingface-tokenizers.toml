@@ -152,10 +152,12 @@ allow_edits = ["tokenizers/bitcannon/src/models/mod.rs"]
 [[types.binding-add]]
 adds = "bindings"
 
-# A change to one or more bindings and nothing in the Rust crates.
+# A change to one or more bindings and nothing outside bindings/. Docs and CI
+# are left out on purpose: a docs-only or CI-only change is not a bindings
+# change, and stays low-risk.
 [[types.bindings]]
 match = "all"
-paths = ["bindings/**", "**/*.md", ".github/**"]
+paths = ["bindings/**"]
 
 # tokenizer.json, and loading files written by 0.x: a change here can stop
 # a tokenizer on the Hub from loading, or load it differently.
@@ -177,7 +179,7 @@ paths = [
   "tokenizers/bitcannon/**",
   "tokenizers/bitmap_gen/**",
 ]
-title = '(?i)^\W*perf\b|optimi[sz]|faster|speed(s|ed)?[- ]?up|throughput|\bsimd\b|\brvv\b|\d(\.\d+)?\s*(x|\xD7)\b'
+title = '(?i)^\W*perf\b|optimi[sz]|faster|speed(s|ed)?[- ]?up|throughput|\bsimd\b|\brvv\b|\d(\.\d+)?\s*(x\b|\xD7)'
 
 [[types.infra]]
 match = "all"
@@ -243,7 +245,7 @@ hardware = [
 paths = ["tokenizers/tk-encode/src/models/bpe", "tokenizers/tk-train/src/trainers/bpe"]
 
 [[topics.bpe]]
-title = '(?i)\bbpe\b|byte.?level|merges?\b|word.?cache|fold'
+title = '(?i)\bbpe\b|byte.?level|\bmerges?\b|word.?cache|\bfold'
 
 [[topics.unigram]]
 paths = ["tokenizers/tk-encode/src/models/unigram", "tokenizers/tk-train/src/trainers/unigram.rs"]
@@ -332,7 +334,7 @@ paths = [
 types = ["perf"]
 
 [[topics.performance]]
-title = '(?i)^\W*perf\b|\b(faster|speed(s|ed)?[- ]?ups?|slow(er|ly|down)?|optimi[sz]\w*|throughput|latency|bench\w*|alloc\w*|zero.copy|simd|neon|avx\w*|rvv|cache)\b|\d(\.\d+)?\s*(x|\xD7)\b'
+title = '(?i)^\W*perf\b|\b(faster|speed(s|ed)?[- ]?ups?|slow(er|ly|down)?|optimi[sz]\w*|throughput|latency|bench\w*|alloc\w*|zero.copy|simd|neon|avx\w*|rvv|cache)\b|\d(\.\d+)?\s*(x\b|\xD7)'
 
 [[topics.robustness]]
 title = '(?i)\b(panic\w*|overflow\w*|out.of.bounds|bound(s|ed)?|unsound|untrusted|fuzz\w*|validat\w*|reject\w*|refus\w*|hang\w*|deadlock\w*|abort\w*|security|memory (leak|hogging)|thread.safe)\b'
@@ -346,7 +348,7 @@ types = ["binding-add", "bindings"]
 paths = ["bindings"]
 
 [[topics.bindings]]
-title = '(?i)\b(bindings?|python|pyo3|node|napi|wasm|java|\bc\b ?(abi|api)|ffi|\.net|golang)\b'
+title = '(?i)\b(bindings?|python|pyo3|node|napi|wasm|java|\bc\b ?(abi|api)|ffi|golang)\b|(?:^|\W)\.net\b'
 
 [[topics.bindings]]
 labels = ["bindings"]
@@ -373,7 +375,7 @@ title = '(?i)wasm|webassembly'
 types = ["binding-add"]
 
 [[topics."bindings/new"]]
-title = '(?i)\b(c|java|\.net|go(lang)?|cpp|c\+\+) (bindings|api|abi)\b|bindings? (for|over) (c|java)'
+title = '(?i)(\b(c|java|go(lang)?|cpp|c\+\+)|(?:^|\W)\.net) (bindings|api|abi)\b|bindings? (for|over) (c|java)'
 
 [[topics.docs]]
 types = ["docs"]
