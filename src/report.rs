@@ -406,25 +406,36 @@ pub struct UnclaimedIssue {
 pub const STALE_DAYS: i64 = 365;
 
 /// Whether `title` asks something rather than reports or requests it: it
-/// ends in a question mark, opens with a question word or an auxiliary
-/// ("How to", "Is there", "Can I") that is not negated ("Can't load",
-/// "Does not build" report something), or asks for plans or a way.
+/// ends in a question mark (the fullwidth one too), opens with a question
+/// word or an auxiliary ("How to", "Is there", "Can I") that is not
+/// negated ("Can't load", "Does not build" report something), or asks for
+/// plans or a way. A tag in front, "[Question]" or "Rust:", is skipped.
 pub fn is_question(title: &str) -> bool {
     use regex::Regex;
     use std::sync::LazyLock;
+    // A bracketed tag or a single word ending in a colon, which labels
+    // the title without being part of its sentence.
+    static PREFIX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\W*(\[[^\]]*\]:?|[\w-]+:)\s*").unwrap());
     static ASKS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)\?\s*$|^\W*(how|what|why|where|which|is|are|does|do|can|could|should|would|any|anyone|has|have|will)\b|\bany (plans?|ideas?|way|chance|interest)\b",
+            r"(?i)[?\x{FF1F}]\s*$|^\W*(how|what|why|where|which|is|are|does|do|can|could|should|would|any|anyone|has|have|will)\b|\bany (plans?|ideas?|way|chance|interest)\b",
         )
         .unwrap()
     });
+    // The apostrophe may be the typewriter one or the curly one, U+2019.
     static NEGATED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)^\W*(is|are|does|do|can|could|should|would|has|have|will)(n't|'t|\s+not)\b",
+            r"(?i)^\W*(is|are|does|do|can|could|should|would|has|have|will)(n['\x{2019}]t|['\x{2019}]t|\s+not)\b",
         )
         .unwrap()
     });
-    title.trim_end().ends_with('?') || (ASKS.is_match(title) && !NEGATED.is_match(title))
+    let end = title.trim_end();
+    if end.ends_with('?') || end.ends_with('\u{FF1F}') {
+        return true;
+    }
+    let sentence = PREFIX.replace(title, "");
+    ASKS.is_match(&sentence) && !NEGATED.is_match(&sentence)
 }
 
 /// Why an issue may be closed without a change: see
@@ -931,14 +942,18 @@ impl Report {
 
         // Every open issue that any open change fixes, taken before
         // `numbers` narrows what the report shows: the unclaimed list is
-        // about the whole backlog, whatever the report is of.
+        // about the whole backlog, whatever the report is of. A merged or
+        // closed change in the report (one `analyze` was given) fixes
+        // nothing now, for either tab, so an open issue is on exactly one
+        // of the two.
+        let is_open = |number: u64| {
+            changes
+                .get(&number)
+                .is_some_and(|c| c.state == ItemState::Open)
+        };
         let fixed_by_any_open: BTreeSet<u64> = reports
             .iter()
-            .filter(|change| {
-                changes
-                    .get(&change.number)
-                    .is_some_and(|c| c.state == ItemState::Open)
-            })
+            .filter(|change| is_open(change.number))
             .flat_map(|change| change.votes.through.iter())
             .filter(|inherited| inherited.issue.repo == repo && inherited.votes.is_some())
             .map(|inherited| inherited.issue.number)
@@ -952,7 +967,7 @@ impl Report {
         reports.retain(|change| shown.contains(&change.number));
 
         let mut fixed: BTreeMap<u64, Vec<(u64, How)>> = BTreeMap::new();
-        for change in &reports {
+        for change in reports.iter().filter(|c| is_open(c.number)) {
             for inherited in &change.votes.through {
                 if inherited.issue.repo == repo && inherited.votes.is_some() {
                     let by = fixed.entry(inherited.issue.number).or_default();

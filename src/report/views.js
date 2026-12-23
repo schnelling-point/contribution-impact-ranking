@@ -790,7 +790,12 @@
     const recount = () => {
       count.textContent = String(table.querySelectorAll('tbody tr[data-close]:not([hidden])').length);
     };
-    onlyClose.addEventListener('change', () => table.classList.toggle('close-only', onlyClose.checked));
+    // Applied at load too: a browser that restores form state (a reload
+    // in Firefox, a page from the back-forward cache) may show the box
+    // checked before any change event.
+    const apply = () => table.classList.toggle('close-only', onlyClose.checked);
+    onlyClose.addEventListener('change', apply);
+    apply();
     afterFilter.push(recount);
   }
 

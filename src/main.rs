@@ -815,12 +815,14 @@ fn merge_together(
                     }
                 }
             }
-            Scope::Topic(topic, _) if !report.topics.iter().any(|t| t.name == *topic) => {
-                let names: Vec<&str> = report.topics.iter().map(|t| t.name.as_str()).collect();
-                bail!(
-                    "no open pull request has topic {topic}; the topics are {}",
-                    names.join(", ")
-                );
+            Scope::Topic(topic, _) => {
+                let names = together::topics_with_changes(report);
+                if !names.contains(&topic.as_str()) {
+                    bail!(
+                        "no open pull request has topic {topic}; the topics are {}",
+                        names.join(", ")
+                    );
+                }
             }
             _ => {}
         }

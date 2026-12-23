@@ -400,6 +400,20 @@ fn issues_with_no_fix_are_listed_most_wanted_first() {
         .map(|row| row[..row.find('"').unwrap()].parse().unwrap())
         .collect();
     assert_eq!(rows, unclaimed);
+    // The table is styled as the review order's, and its two date columns
+    // are marked to hide on a phone.
+    assert!(section.contains("<table class=\"rows issues sortable\">"));
+    assert_eq!(
+        section
+            .matches("<th scope=\"col\" class=\"num date\"")
+            .count(),
+        2
+    );
+    assert_eq!(
+        section.matches("<td class=\"num date\">").count(),
+        2 * unclaimed.len()
+    );
+    assert!(html.contains("table.issues .date { display: none; }"));
     // Each row carries what the columns sort by, and says who opened it,
     // when, and its labels.
     assert!(section.contains("data-order=\"1\" data-votes=\"9\" data-comments=\"109\""));
@@ -522,6 +536,79 @@ fn a_question_asks_and_a_negated_auxiliary_reports() {
 }
 
 #[test]
+fn a_question_may_wear_a_tag_or_a_curly_apostrophe() {
+    use contribution_impact_ranking::report::is_question;
+    // A tag in front doesn't hide the question, and the fullwidth question
+    // mark is one too.
+    for title in [
+        "[Question] How to load a GGUF",
+        "Question: how to set the seed",
+        "Rust: How to handle models with several safetensors files",
+        "[Bug]: Is the seed used\u{FF1F}",
+        "Does the Metal backend support bf16\u{FF1F}",
+    ] {
+        assert!(is_question(title), "{title:?}");
+    }
+    // A negated auxiliary reports something, whichever apostrophe it has.
+    for title in [
+        "Can't load the model",
+        "Can\u{2019}t load the model",
+        "Doesn\u{2019}t build on aarch64",
+        "[Bug]: Can\u{2019}t load the model",
+        // Two words before the colon are the title, not a tag.
+        "Model support: wav2vec2",
+    ] {
+        assert!(!is_question(title), "{title:?}");
+    }
+}
+
+#[test]
+fn a_merged_change_in_the_report_fixes_nothing_for_either_tab() {
+    // A report of #4110 alone, once #4110 has merged: #3985, which it
+    // fixed, is still open, so it is unclaimed, and not also on the
+    // Issues tab. The two tabs split the open issues between them.
+    let (report, views) = built_editing(&[4110], &candle_config(), |items, _| {
+        let pr = items.iter_mut().find(|i| i.number == 4110).unwrap();
+        pr.state = ItemState::Merged;
+    });
+    let (whole, _) = built(&[]);
+    assert!(whole.issues.iter().any(|i| i.number == 3985));
+    assert!(report.issues.is_empty());
+    let unclaimed: Vec<u64> = report.unclaimed.iter().map(|i| i.number).collect();
+    assert!(unclaimed.contains(&3985) && unclaimed.contains(&1810));
+    let html = report::html(&report, &views).unwrap();
+    assert_eq!(html.matches("id=\"issue-3985\"").count(), 1);
+    let text = report::text(&report);
+    assert_eq!(text.matches("#3985").count(), 1, "{text}");
+}
+
+#[test]
+fn a_topic_with_only_unclaimed_issues_has_no_plan_to_make() {
+    // #346 comes to ask about ONNX, a topic no open pull request has, in
+    // a report of #3458 alone. The topic is counted for its unclaimed
+    // issue, and has no pull request to plan with.
+    let (report, _) = built_editing(&[3458], &candle_config(), |items, _| {
+        let issue = items.iter_mut().find(|i| i.number == 346).unwrap();
+        issue.title = "Does the ONNX export run on AMD hardware".into();
+    });
+    let change = report.change(3458).unwrap();
+    let onnx = report.topics.iter().find(|t| t.name == "onnx").unwrap();
+    assert_eq!((onnx.changes, onnx.issues, onnx.unclaimed), (0, 0, 1));
+    let only_issues: Vec<&str> = report
+        .topics
+        .iter()
+        .filter(|t| t.changes == 0)
+        .map(|t| t.name.as_str())
+        .collect();
+    assert!(only_issues.iter().all(|t| !change.has_topic(t)));
+    let named = together::topics_with_changes(&report);
+    assert!(!named.is_empty());
+    assert!(named.iter().all(|t| !only_issues.contains(t)));
+    assert!(named.iter().all(|name| change.has_topic(name)));
+    assert!(Scope::Topic("onnx".into(), 5).changes(&report).is_empty());
+}
+
+#[test]
 fn a_quiet_issue_with_no_thumbs_up_that_is_a_question_may_close() {
     // #2609 loses its thumbs-up and becomes a question: quiet for two
     // years, unanswered and unwanted, it may close without a change. #346
@@ -550,10 +637,13 @@ fn a_quiet_issue_with_no_thumbs_up_that_is_a_question_may_close() {
     assert!(row.starts_with("<tr id=\"issue-2609\" data-topics=\"\" data-close=\"1\""));
     assert!(row.contains("Any plan to support wav2vec2? <span class=\"tag\">may close</span><br>"));
     assert!(row.contains("may close: quiet for 2 years, a question, no thumbs-up or comments"));
+    // The browser must not restore the box's state: the rows it hides are
+    // only hidden once the script has seen it checked.
     assert!(html.contains(
-        "<input type=\"checkbox\" id=\"only-close\"> Only the <span class=\"close-count\">1</span> \
-         that may close"
+        "<input type=\"checkbox\" id=\"only-close\" autocomplete=\"off\"> Only the <span \
+         class=\"close-count\">1</span> that may close"
     ));
+    assert!(html.contains("onlyClose.addEventListener('change', apply);\n    apply();"));
     let csv = report::unclaimed_csv(&report);
     let line = csv.split("\r\n").find(|l| l.starts_with("2609,")).unwrap();
     let row = fields(line);
@@ -601,6 +691,14 @@ fn an_unclaimed_issue_names_what_mentions_it_and_what_its_title_is_like() {
          waiting"
     ));
     assert!(html.contains("1 is mentioned by an open pull request, and 1 has a title like"));
+    // The CSV says the same, with the shared words joined as every other
+    // list is.
+    let csv = report::unclaimed_csv(&report);
+    let line = csv.split("\r\n").find(|l| l.starts_with("2609,")).unwrap();
+    assert!(
+        fields(line).contains(&"#3985 (accelerator, device, has a fix)".to_string()),
+        "{line}"
+    );
 }
 
 #[test]

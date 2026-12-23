@@ -213,7 +213,7 @@ pub fn unclaimed_csv(report: &Report) -> String {
                 format!(
                     "#{} ({}{})",
                     a.number,
-                    a.words.join(" "),
+                    a.words.join(", "),
                     if a.fixed { ", has a fix" } else { "" }
                 )
             })

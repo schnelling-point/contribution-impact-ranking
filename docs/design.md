@@ -589,11 +589,13 @@ worth. A problem's fixes are listed smallest first, by effective size; when
 some lines count for less than source, the raw line counts come too, since
 "0 lines" alone would hide a vendored kernel update.
 
-**Unclaimed issues.** An open issue that no open pull request fixes is
-unclaimed. Fixes are found the same way as for the Issues tab: closing
-references from the source, and "fixes #N" in a title, description or
-commit headline. GitHub's search for issues with no linked pull request
-sees only the first kind, so the tab lists issues that search misses. The
+**Unclaimed issues.** An open issue that no open pull request claims is
+unclaimed. Claims are found the same way as for the Issues tab, so the two
+tabs split the open issues between them: closing references from the
+source, an issue number in the title, and "fixes #N" in the description
+or a commit headline. A mention only in the description is not a claim.
+GitHub's search for issues with no linked pull request sees only the
+first kind, so the tab lists issues that search misses. The
 list is ordered by what people want: thumbs-up, then comments, then the
 oldest first, and each column sorts. Each row gives who opened it and
 when, its labels and topics, the open pull requests that mention it
