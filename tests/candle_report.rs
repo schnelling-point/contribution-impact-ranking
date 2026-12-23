@@ -2886,6 +2886,7 @@ fn the_history_row_counts_come_from_the_report() {
             "standard",
             "careful",
             "already_merged",
+            "bump_landed",
             "fixes_closed",
             "duplicates",
             "edits_others",

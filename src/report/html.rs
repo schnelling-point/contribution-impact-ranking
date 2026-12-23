@@ -15,16 +15,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use super::text::{
-    compared_with, describe_also, describe_claims, describe_classes, describe_closed,
-    describe_duplicate, describe_edits, describe_first, describe_fix, describe_fixes,
-    describe_hours, describe_radius, describe_reasons, describe_shared, describe_stack,
-    describe_too_large, describe_topics, describe_waiting, review_time, why_duplicate,
+    compared_with, describe_also, describe_bump, describe_claims, describe_classes,
+    describe_closed, describe_duplicate, describe_edits, describe_first, describe_fix,
+    describe_fixes, describe_hours, describe_landed, describe_radius, describe_reasons,
+    describe_shared, describe_stack, describe_too_large, describe_topics, describe_waiting,
+    landings_once, review_time, short, why_duplicate,
 };
 use super::{BumpReport, BumpedDependency, ChangeReport, IssueReport, Report, numbered};
-use crate::checks::{self, Check};
+use crate::checks::{self, Check, LandedBump};
 use crate::conflicts::Conflict;
 use crate::fixes::How;
 use crate::fork::{BuildBreak, BuiltPlan};
+use crate::manifest::Landing;
 use crate::order::Lane;
 use crate::repeats::{Added, CodeCopy};
 use crate::scores::Tier;
@@ -446,7 +448,12 @@ const ASK: usize = 3;
 /// The checks that suggest asking an author to split a pull request, and
 /// those that suggest it may be closed.
 const SPLIT: &[&str] = &["too-large", "edits-others"];
-const CLOSE: &[&str] = &["already-merged", "duplicates", "fixes-closed"];
+const CLOSE: &[&str] = &[
+    "already-merged",
+    "bump-landed",
+    "duplicates",
+    "fixes-closed",
+];
 
 /// The overview's lists of whom to ask to split their work, and what may
 /// close, each with its first few in review order.
@@ -488,8 +495,8 @@ fn todo(out: &mut String, report: &Report) {
     let _ = writeln!(
         out,
         "<div class=\"box\">\n<h3>May close {}</h3>\n<p class=\"hint\">Already on \
-         <code>{}</code>, the same work as an earlier open one, or a fix for a closed \
-         issue.</p>",
+         <code>{}</code>, bumping what it has, the same work as an earlier open one, or a \
+         fix for a closed issue.</p>",
         tally(report, &close),
         esc(&report.rev)
     );
@@ -506,6 +513,9 @@ fn todo(out: &mut String, report: &Report) {
                         "merges cleanly onto {} and changes nothing there",
                         change.compared_with(&report.rev)
                     ));
+                }
+                Check::BumpLanded { bumps, landings } => {
+                    why.push(describe_landed(bumps, landings));
                 }
                 Check::Duplicates { earlier } => {
                     why.push(format!(
@@ -530,7 +540,8 @@ fn todo(out: &mut String, report: &Report) {
     let _ = writeln!(
         out,
         "<p class=\"more\">All, with the evidence: <a href=\"#check-already-merged\">already \
-         merged</a>, <a href=\"#check-duplicates\">duplicates</a>, \
+         merged</a>, <a href=\"#check-bump-landed\">bumps what the revision has</a>, \
+         <a href=\"#check-duplicates\">duplicates</a>, \
          <a href=\"#check-fixes-closed\">fixes a closed issue</a></p>\n</div>"
     );
     wanted(out, report);
@@ -1986,6 +1997,12 @@ fn principle(report: &Report, name: &str) -> String {
              under another pull request or was cherry-picked. It only needs closing, with a \
              pointer to what landed it."
         }
+        "bump-landed" => {
+            "Every dependency it bumps is already at that version or newer on the revision, \
+             and it changes nothing but manifests and lock files: the bump landed in another \
+             form. The last commit to each dependency's line says where, and names the pull \
+             request when it is a squash merge. It only needs closing."
+        }
         "fixes-closed" => {
             "An issue it says it fixes is already closed: the pull request may no longer be \
              needed, or it should name the issue it actually fixes."
@@ -2066,6 +2083,36 @@ fn principles(out: &mut String, report: &Report) {
     let _ = writeln!(out, "</section>");
 }
 
+/// The bumps a change makes that the revision has, and where it got them,
+/// with each pull request and commit linked (see
+/// [`describe_landed`]).
+fn landed_evidence(report: &Report, bumps: &[LandedBump], landings: &[Landing]) -> String {
+    let bumps: Vec<String> = bumps.iter().map(|bump| esc(&describe_bump(bump))).collect();
+    let mut text = bumps.join("; ");
+    let repository = esc(&report.repository);
+    let landed: Vec<String> = landings_once(landings)
+        .map(|landing| {
+            let commit = format!(
+                "<a href=\"https://github.com/{repository}/commit/{}\">{}</a>",
+                esc(&landing.commit),
+                esc(short(&landing.commit))
+            );
+            let day = landing.at.strftime("%Y-%m-%d");
+            match landing.by {
+                Some(number) => format!(
+                    "<a href=\"https://github.com/{repository}/pull/{number}\">#{number}</a> \
+                     ({commit}, {day})"
+                ),
+                None => format!("{commit} ({}, {day})", esc(&landing.subject)),
+            }
+        })
+        .collect();
+    if !landed.is_empty() {
+        let _ = write!(text, "; landed by {}", landed.join(", "));
+    }
+    text
+}
+
 /// A check's evidence, with its pull requests and issues linked.
 fn check_evidence(report: &Report, number: u64, check: &Check) -> String {
     match check {
@@ -2073,6 +2120,7 @@ fn check_evidence(report: &Report, number: u64, check: &Check) -> String {
             "merges cleanly onto <code>{}</code> and changes no file there",
             esc(compared_with(report, number))
         ),
+        Check::BumpLanded { bumps, landings } => landed_evidence(report, bumps, landings),
         Check::FixesClosed { issues } => {
             let all: Vec<String> = issues
                 .iter()

@@ -1138,6 +1138,7 @@ fn record_facts(
         facts: gathered.facts,
         merges_into: gathered.merges_into,
         conflicts: gathered.conflicts,
+        landings: gathered.landings,
         repeats,
         graph,
     };

@@ -481,11 +481,13 @@ the checks its pull request breaks, with the evidence:
 - **Already merged.** Merged onto the revision, it changes nothing there:
   every line it changes is already on it, because the same change landed
   under another pull request or was cherry-picked. It only needs closing.
-  A dependency bump that another pull request landed in a different form
-  is not caught yet: Candle's #4036 bumps minijinja to 3 on a line that
-  #4137 had already rewritten, so the two edits of that line conflict
-  instead. Recognizing a bump whose version the revision's manifest
-  already admits is the next step.
+- **Bumps what the revision has.** Every dependency it bumps is already at
+  that version or newer on the revision, and it changes only manifests and
+  lock files: the bump landed in another form. Candle's #4036 bumps
+  minijinja to 3 on a line that #4137 had already rewritten, so it
+  conflicts with the revision instead of merging cleanly; the check reads
+  the revision's requirement instead, and `git log -L` on the dependency's
+  line names #4137 as where the version came from.
 - **Fixes a closed issue.** It may no longer be needed: #3610, #3624 and
   #3646 all close #3582, which was closed after they were opened.
 - **Duplicates an earlier open pull request.** Only the later of a pair is
@@ -850,7 +852,7 @@ One crate, split into modules:
 | `snapshot` | Incremental sync from GitHub into the store |
 | `repo` | Git: the base tree, and the work clone that pull request heads are fetched into, so the user's clone is only read. It borrows the clone's objects and keeps its own only for what its heads reach beyond the revision. Per pull request: commits with patch IDs, line counts and renames per file, changed and added items, `cfg` predicates and manifest bumps |
 | `local` | Facts for a set of pull requests: fetch missing heads and other branches' tips, read facts in parallel, and cache them by head and revision |
-| `manifest` | Cargo manifests: each dependency's required version, and the bumps between two manifests |
+| `manifest` | Cargo manifests: each dependency's required version, the bumps between two manifests, and whether a requirement has a bump already |
 | `items` | Rust items and their line spans from `syn`, and each item's tokens for `repeats` |
 | `repeats` | Families of repeated code at the revision, and what each open pull request adds or replaces |
 | `classify` | Types, L0 reach (which end points a pull request's files are in, and which it adds) and machines |

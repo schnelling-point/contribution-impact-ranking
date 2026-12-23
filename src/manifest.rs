@@ -1,10 +1,15 @@
 //! Cargo manifests: the version of each dependency that a manifest
 //! requires, and the dependencies a change bumps. A bump is found from the
 //! change's diff, whether Dependabot made it or a person bumped the
-//! dependency along with the code changes the new version needs.
+//! dependency along with the code changes the new version needs. The
+//! revision may have the bump already, requiring that version or a newer
+//! one (see [`landed`]); the commit that gave it the version is a
+//! [`Landing`].
 
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
+use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
 /// The tables that list dependencies, both at the top level of a manifest
@@ -125,6 +130,73 @@ pub fn bumps(before: &str, after: &str, now: Option<&str>) -> Option<Vec<Bump>> 
     });
     found.dedup_by(|(_, a), (_, b)| same(a, b));
     Some(found.into_iter().map(|(_, bump)| bump).collect())
+}
+
+/// Whether `path` is a Cargo manifest or lock file.
+pub fn is_manifest(path: &str) -> bool {
+    matches!(path.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock"))
+}
+
+/// Whether the requirement `now` has a bump to `to` already: it admits the
+/// lowest version `to` names, or every version it admits is newer. Both
+/// are requirements as a manifest writes them (`3`, `0.29`, `=0.3.104`,
+/// `>=1, <2`), each taken at the lowest version its first comparator
+/// names, with a missing minor or patch read as 0. False when either
+/// doesn't parse or names no version, as `*` doesn't.
+pub fn landed(now: &str, to: &str) -> bool {
+    let (Ok(now), Some(to)) = (VersionReq::parse(now), lowest(to)) else {
+        return false;
+    };
+    if now.comparators.is_empty() {
+        return false;
+    }
+    now.matches(&to) || lowest_of(&now).is_some_and(|lowest| lowest > to)
+}
+
+/// Whether `bumps` have all landed (see [`landed`]), and there is at least
+/// one. A bump of a crate the revision's manifest doesn't list hasn't.
+pub fn all_landed(bumps: &[&Bump]) -> bool {
+    !bumps.is_empty()
+        && bumps
+            .iter()
+            .all(|bump| bump.now.as_deref().is_some_and(|now| landed(now, &bump.to)))
+}
+
+fn lowest(req: &str) -> Option<Version> {
+    lowest_of(&VersionReq::parse(req).ok()?)
+}
+
+/// The lowest version a requirement's first comparator names.
+fn lowest_of(req: &VersionReq) -> Option<Version> {
+    let first = req.comparators.first()?;
+    Some(Version::new(
+        first.major,
+        first.minor.unwrap_or(0),
+        first.patch.unwrap_or(0),
+    ))
+}
+
+/// Where a revision got its requirement for a dependency: the last commit
+/// to the dependency's line in a manifest (see
+/// [`WorkClone::landing`](crate::repo::WorkClone::landing)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Landing {
+    pub manifest: String,
+    /// The crate's name.
+    pub name: String,
+    pub commit: String,
+    pub at: Timestamp,
+    /// The commit's subject line.
+    pub subject: String,
+    /// The pull request the subject ends with, as GitHub's squash merges
+    /// write it: `(#4137)`.
+    pub by: Option<u64>,
+}
+
+/// The pull request number a squash merge's subject ends with, `(#N)`.
+pub fn squashed_from(subject: &str) -> Option<u64> {
+    let (_, number) = subject.trim_end().strip_suffix(')')?.rsplit_once("(#")?;
+    number.parse().ok()
 }
 
 /// The sort key that picks which of the tables listing a dependency
@@ -271,5 +343,52 @@ mod tests {
         let moved = "[dependencies]\nrand = { package = \"fastrand\", version = \"2\" }\n\
                      rand09 = { package = \"rand\", version = \"0.9\" }\n";
         assert_eq!(bumps(before, moved, None).unwrap(), []);
+    }
+
+    #[test]
+    fn a_requirement_has_landed_a_bump_it_admits_or_exceeds() {
+        // Candle's revision against the bumps open on 2026-12-23.
+        assert!(landed("3", "3"));
+        assert!(!landed("0.29", "0.30"));
+        assert!(!landed("=0.3.104", "=0.3.107"));
+        assert!(!landed("0.12.5", "0.13.0"));
+        // The revision moved past these bumps.
+        assert!(landed("0.19.0", "0.14.0"));
+        assert!(landed("2", "2.0.12"));
+        assert!(landed("60", "54.3.0"));
+        assert!(landed("1.48.0", "1.44.1"));
+        assert!(landed("0.9.2", "0.9.0"));
+        assert!(landed(">=1, <2", "1.2"));
+        // Nothing to compare.
+        assert!(!landed("*", "1"));
+        assert!(!landed("1", "not a version"));
+        let bump = |to: &str, now: Option<&str>| Bump {
+            name: "x".into(),
+            from: "1".into(),
+            to: to.into(),
+            now: now.map(String::from),
+        };
+        assert!(all_landed(&[
+            &bump("3", Some("3")),
+            &bump("0.9.0", Some("0.9.2"))
+        ]));
+        assert!(!all_landed(&[
+            &bump("3", Some("3")),
+            &bump("0.30", Some("0.29"))
+        ]));
+        assert!(!all_landed(&[&bump("3", None)]));
+        assert!(!all_landed(&[]));
+    }
+
+    #[test]
+    fn a_squash_merge_subject_names_its_pull_request() {
+        assert_eq!(squashed_from("Bump minijinja to 3 (#4137)"), Some(4137));
+        assert_eq!(squashed_from("Bump minijinja to 3 (#4137)  "), Some(4137));
+        assert_eq!(squashed_from("Fix (#12) then more"), None);
+        assert_eq!(squashed_from("Merge pull request #4137"), None);
+        assert_eq!(squashed_from("(#)"), None);
+        assert!(is_manifest("candle-core/Cargo.toml"));
+        assert!(is_manifest("Cargo.lock"));
+        assert!(!is_manifest("src/lib.rs"));
     }
 }

@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fork::BranchOutcome;
 use crate::items;
-use crate::manifest::{self, Bump};
+use crate::manifest::{self, Bump, Landing};
 use crate::model::{ChangedFile, FileStatus};
 
 /// Every path in a commit's tree: the files, plus the directories that
@@ -888,6 +888,64 @@ impl WorkClone {
         let mut all: Vec<&str> = PINNED.to_vec();
         all.extend_from_slice(args);
         git(&self.path, &all)
+    }
+
+    /// Where `rev` got its requirement for the crate `name` in the manifest
+    /// at `path`: the last commit on `rev` that changed the line listing
+    /// the crate, as `git log -L` follows it. That line starts with the key
+    /// the manifest lists the crate under: its name, or another key with
+    /// `package = "<name>"`. `None` when `rev` has no manifest at `path`,
+    /// the manifest doesn't list the crate with a version, or git finds no
+    /// commit for the line.
+    pub fn landing(&self, rev: &str, path: &str, name: &str) -> Result<Option<Landing>> {
+        let Some(text) = self.files(rev, &[path])?.remove(0) else {
+            return Ok(None);
+        };
+        let Some(requirements) = manifest::requirements(&String::from_utf8_lossy(&text)) else {
+            return Ok(None);
+        };
+        let Some(((_, key), _)) = requirements.iter().find(|(_, (listed, _))| listed == name)
+        else {
+            return Ok(None);
+        };
+        // The key is a regex to git; a crate name needs no escaping, and
+        // anything else isn't looked for.
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if key.is_empty() || !key.chars().all(plain) {
+            return Ok(None);
+        }
+        let range = format!("/^{key} *=/,+1:{path}");
+        let mut args: Vec<&str> = PINNED.to_vec();
+        args.extend([
+            "log",
+            "-1",
+            "-s",
+            "--format=%H%x00%ct%x00%s",
+            "-L",
+            &range,
+            rev,
+        ]);
+        let out = run(&self.path, &args)?;
+        if !out.status.success() {
+            // The line isn't in the file, or isn't followed: no landing.
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut parts = text.trim_end_matches('\n').splitn(3, '\0');
+        let (Some(commit), Some(seconds), Some(subject)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return Ok(None);
+        };
+        let at = Timestamp::from_second(seconds.parse()?)?;
+        Ok(Some(Landing {
+            manifest: path.to_string(),
+            name: name.to_string(),
+            commit: commit.to_string(),
+            at,
+            subject: subject.to_string(),
+            by: manifest::squashed_from(subject),
+        }))
     }
 
     /// git's version, as `git --version` prints it. Another version of git
@@ -2168,6 +2226,57 @@ fn detail(stderr: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_landing_is_the_last_commit_to_the_dependency_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("source");
+        std::fs::create_dir_all(&root).unwrap();
+        testing::git(&root, &["init", "-q", "-b", "main"]);
+        let manifest = |minijinja: &str, dev: &str| {
+            format!(
+                "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
+                 minijinja = {minijinja}\nrand08 = {{ package = \"rand\", version = \"0.8\" }}\n\
+                 {dev}"
+            )
+        };
+        testing::write(&root, "Cargo.toml", &manifest("\"2\"", ""));
+        let start = testing::commit(&root, "start");
+        let bumped = "{ version = \"3\", features = [\"serde\"] }";
+        testing::write(&root, "Cargo.toml", &manifest(bumped, ""));
+        let landed = testing::commit(&root, "Bump minijinja to 3 (#4137)");
+        testing::write(
+            &root,
+            "Cargo.toml",
+            &manifest(bumped, "\n[dev-dependencies]\nserde = \"1\"\n"),
+        );
+        let main = testing::commit(&root, "Add serde for tests");
+
+        let work = WorkClone::open(&dir.path().join("work.git"), &root).unwrap();
+        let landing = work
+            .landing(&main, "Cargo.toml", "minijinja")
+            .unwrap()
+            .unwrap();
+        assert_eq!(landing.commit, landed);
+        assert_eq!(landing.subject, "Bump minijinja to 3 (#4137)");
+        assert_eq!(landing.by, Some(4137));
+        assert_eq!(landing.manifest, "Cargo.toml");
+        assert_eq!(landing.name, "minijinja");
+        // A crate listed under another key is followed by that key.
+        let rand = work.landing(&main, "Cargo.toml", "rand").unwrap().unwrap();
+        assert_eq!((rand.commit, rand.by), (start, None));
+        // A crate the manifest doesn't list, or a missing manifest, has no
+        // landing.
+        assert_eq!(
+            work.landing(&main, "Cargo.toml", "serde_json").unwrap(),
+            None
+        );
+        assert_eq!(
+            work.landing(&main, "other/Cargo.toml", "minijinja")
+                .unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn name_status_keeps_rename_sources_but_not_copy_sources() {

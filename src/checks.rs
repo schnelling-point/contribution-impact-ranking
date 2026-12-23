@@ -7,6 +7,12 @@
 //!   every line it changes is already on it, because the same change landed
 //!   under another number or was cherry-picked. It only needs closing, with
 //!   a pointer to what landed it.
+//! - *Bumps what the revision has:* every dependency it bumps is already
+//!   at that version or newer on the revision (see [`manifest::landed`]),
+//!   and it changes nothing but manifests and lock files: the bump landed
+//!   in another form, as candle's #4137 landed the minijinja bump of #4036.
+//!   The last commit to each dependency's line says where, and names the
+//!   pull request when it is a squash merge.
 //! - *Fixes a closed issue:* an issue the change claims to fix is closed,
 //!   so the change may no longer be needed, or should refer to another
 //!   issue. A claim is a closing reference, or a fixing keyword before the
@@ -37,13 +43,14 @@
 //!   (SmartBear's study of code review at Cisco). A stacked change counts
 //!   only its own commits.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::classify::{Classification, Classifier, Touch};
 use crate::fixes::{Fix, How};
+use crate::manifest::{self, Landing};
 use crate::model::{Item, ItemKind, ItemState};
 use crate::repeats::{Added, Repeats};
 use crate::scores::Size;
@@ -56,6 +63,14 @@ pub enum Check {
     /// Merged onto the revision, it changes nothing there: every line it
     /// changes is already on it.
     AlreadyMerged {},
+    /// Its bumps are all on the revision already, which requires each
+    /// version or a newer one, and it changes nothing else.
+    BumpLanded {
+        bumps: Vec<LandedBump>,
+        /// Where the revision got the versions, for the dependencies git
+        /// can place.
+        landings: Vec<Landing>,
+    },
     /// It fixes these issues, which are closed.
     FixesClosed { issues: Vec<ClosedIssue> },
     /// It duplicates these open changes, opened before it.
@@ -89,6 +104,18 @@ pub struct ClosedIssue {
     pub how: How,
 }
 
+/// A dependency bump, with the version the revision requires now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LandedBump {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+    /// The version the revision requires now, if its manifest lists the
+    /// dependency. A bump the revision doesn't list hasn't landed.
+    pub now: Option<String>,
+    pub manifests: Vec<String>,
+}
+
 /// An end point that an addition edits, and the files it changes there.
 /// The list is empty when the addition only moves files out of the end
 /// point.
@@ -101,8 +128,9 @@ pub struct Edited {
 
 /// The name of each check, in the order the report lists them: the
 /// checks that most likely mean a change can be closed come first.
-pub const NAMES: [&str; 6] = [
+pub const NAMES: [&str; 7] = [
     "already-merged",
+    "bump-landed",
     "fixes-closed",
     "duplicates",
     "edits-others",
@@ -116,11 +144,12 @@ impl Check {
     pub fn name(&self) -> &'static str {
         match self {
             Check::AlreadyMerged {} => NAMES[0],
-            Check::FixesClosed { .. } => NAMES[1],
-            Check::Duplicates { .. } => NAMES[2],
-            Check::EditsOthers { .. } => NAMES[3],
-            Check::CopiesCode { .. } => NAMES[4],
-            Check::TooLarge { .. } => NAMES[5],
+            Check::BumpLanded { .. } => NAMES[1],
+            Check::FixesClosed { .. } => NAMES[2],
+            Check::Duplicates { .. } => NAMES[3],
+            Check::EditsOthers { .. } => NAMES[4],
+            Check::CopiesCode { .. } => NAMES[5],
+            Check::TooLarge { .. } => NAMES[6],
         }
     }
 }
@@ -130,6 +159,7 @@ impl Check {
 pub fn title(name: &str) -> &'static str {
     match name {
         "already-merged" => "already merged",
+        "bump-landed" => "bumps what the revision has",
         "fixes-closed" => "fixes a closed issue",
         "duplicates" => "duplicates an open pull request",
         "edits-others" => "adds an end point and edits others",
@@ -146,6 +176,10 @@ pub struct Subject<'a> {
     /// The issues it claims to fix.
     pub claims: &'a [Fix],
     pub size: &'a Size,
+    /// The dependencies it bumps, and how many files it changes that
+    /// aren't manifests or lock files.
+    pub bumps: &'a [LandedBump],
+    pub beyond_manifests: usize,
 }
 
 /// The data the checks compare a change with.
@@ -165,6 +199,9 @@ pub struct Checker<'a> {
     /// branch they merge into, and change nothing there (see
     /// [`Conflicts::adds_nothing`](crate::conflicts::Conflicts)).
     pub already_merged: &'a [u64],
+    /// For each change whose bumps have all landed, where the revision
+    /// got the versions (see [`crate::local::LocalFacts::landings`]).
+    pub landings: &'a BTreeMap<u64, Vec<Landing>>,
 }
 
 impl Checker<'_> {
@@ -177,6 +214,13 @@ impl Checker<'_> {
         }
         [
             already_merged(subject.item.number, self.already_merged),
+            bump_landed(
+                subject.bumps,
+                subject.beyond_manifests,
+                self.landings
+                    .get(&subject.item.number)
+                    .map_or(&[], Vec::as_slice),
+            ),
             fixes_closed(subject.claims, self.repo, |n| self.issues.get(&n).copied()),
             duplicates(subject.item, self.duplicates, |n| {
                 self.changes.get(&n).copied()
@@ -197,6 +241,28 @@ pub fn already_merged(number: u64, adds_nothing: &[u64]) -> Option<Check> {
     adds_nothing
         .contains(&number)
         .then_some(Check::AlreadyMerged {})
+}
+
+/// The change's bumps, when there are some, the revision has them all
+/// (see [`manifest::landed`]) and the change touches nothing beyond
+/// manifests and lock files. `landings` is where the revision got the
+/// versions.
+pub fn bump_landed(
+    bumps: &[LandedBump],
+    beyond_manifests: usize,
+    landings: &[Landing],
+) -> Option<Check> {
+    let landed = !bumps.is_empty()
+        && beyond_manifests == 0
+        && bumps.iter().all(|bump| {
+            bump.now
+                .as_deref()
+                .is_some_and(|now| manifest::landed(now, &bump.to))
+        });
+    landed.then(|| Check::BumpLanded {
+        bumps: bumps.to_vec(),
+        landings: landings.to_vec(),
+    })
 }
 
 /// The issues of `repo` among `fixes` that `issue` reports as closed.
@@ -655,6 +721,7 @@ mod tests {
         };
         let changes = HashMap::new();
         let repeats = Repeats::default();
+        let landings = BTreeMap::new();
         let checker = Checker {
             repo: "o/n",
             classifier: &classifier,
@@ -664,6 +731,7 @@ mod tests {
             issues: &changes,
             repeats: &repeats,
             already_merged: &[],
+            landings: &landings,
         };
         let classification = classifier.classify(&closed);
         let large = size(400.0);
@@ -672,6 +740,8 @@ mod tests {
             classification: &classification,
             claims: &[],
             size: &large,
+            bumps: &[],
+            beyond_manifests: 0,
         };
         assert!(checker.check(&subject(&closed)).is_empty());
         let open = change(1, 1, &[]);
@@ -687,6 +757,36 @@ mod tests {
         assert_eq!(already_merged(4037, &[4036, 4100]), None);
         assert_eq!(already_merged(4036, &[]), None);
         assert_eq!(Check::AlreadyMerged {}.name(), "already-merged");
+    }
+
+    #[test]
+    fn bumps_the_revision_has_all_caught_up_with_have_landed() {
+        let bump = |name: &str, to: &str, now: Option<&str>| LandedBump {
+            name: name.into(),
+            from: "1".into(),
+            to: to.into(),
+            now: now.map(String::from),
+            manifests: vec!["Cargo.toml".into()],
+        };
+        let landed = [
+            bump("minijinja", "3", Some("3")),
+            bump("rand", "0.9.0", Some("0.9.2")),
+        ];
+        let check = bump_landed(&landed, 0, &[]).unwrap();
+        assert_eq!(check.name(), "bump-landed");
+        assert!(
+            matches!(&check, Check::BumpLanded { bumps, landings } if bumps == &landed && landings.is_empty())
+        );
+        // One bump the revision lacks keeps the change open work, as does
+        // a change beyond the manifests; a change with no bumps isn't one.
+        let open = [
+            bump("minijinja", "3", Some("3")),
+            bump("pyo3", "0.30", Some("0.29")),
+        ];
+        assert_eq!(bump_landed(&open, 0, &[]), None);
+        assert_eq!(bump_landed(&[bump("minijinja", "3", None)], 0, &[]), None);
+        assert_eq!(bump_landed(&landed, 1, &[]), None);
+        assert_eq!(bump_landed(&[], 0, &[]), None);
     }
 
     #[test]

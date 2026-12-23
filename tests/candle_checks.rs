@@ -12,6 +12,7 @@ use contribution_impact_ranking::config::Config;
 use contribution_impact_ranking::fixes::How;
 use contribution_impact_ranking::fixtures::{Fixture, GitFixture};
 use contribution_impact_ranking::local::LocalFacts;
+use contribution_impact_ranking::manifest::Landing;
 use contribution_impact_ranking::model::Item;
 use contribution_impact_ranking::repo::Tree;
 use contribution_impact_ranking::report::{self, Inputs, Report};
@@ -26,6 +27,15 @@ fn built() -> (Report, Views) {
 
 /// Like [`built`], but applies `change` to the fixture's items first.
 fn built_with(change: impl FnOnce(&mut [Item])) -> (Report, Views) {
+    built_from(change, |_| {})
+}
+
+/// Like [`built`], but applies `change` to the fixture's items and `edit`
+/// to the facts read from git first.
+fn built_from(
+    change: impl FnOnce(&mut [Item]),
+    edit: impl FnOnce(&mut GitFixture),
+) -> (Report, Views) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let config = Config::load(&root.join("targets/huggingface-candle.toml")).unwrap();
     let listing =
@@ -36,11 +46,14 @@ fn built_with(change: impl FnOnce(&mut [Item])) -> (Report, Views) {
     let topics = Topics::new(&config, &classifier).unwrap();
     let mut items = Fixture::load(&root.join("tests/fixtures/huggingface-candle.json")).unwrap();
     change(&mut items.items);
-    let git = GitFixture::load(&root.join("tests/fixtures/huggingface-candle-git.json")).unwrap();
+    let mut git =
+        GitFixture::load(&root.join("tests/fixtures/huggingface-candle-git.json")).unwrap();
+    edit(&mut git);
     let gathered = LocalFacts {
         facts: git.facts,
         merges_into: git.merges_into,
         conflicts: git.conflicts,
+        landings: git.landings,
         ..Default::default()
     };
     let report = Report::build(&Inputs {
@@ -96,6 +109,10 @@ fn each_check_fires_on_the_fixtures_that_break_it_and_no_others() {
         // The fixture's merges onto the revision record no pull request
         // that merges cleanly and changes nothing there.
         ("already-merged", vec![]),
+        // On 2026-11-30 the revision still required minijinja 2, so #4036's
+        // bump to 3 was open work (see
+        // `a_bump_the_revision_has_caught_up_with_has_landed`).
+        ("bump-landed", vec![]),
         // All three say they close #3582, which was closed on 2026-07-30.
         ("fixes-closed", vec![3610, 3624, 3646]),
         // The later pull request of each duplicate pair: #3576 updates the
@@ -136,6 +153,88 @@ fn each_check_fires_on_the_fixtures_that_break_it_and_no_others() {
     ]
     .into();
     assert_eq!(breaking, expected);
+}
+
+#[test]
+fn a_bump_the_revision_has_caught_up_with_has_landed() {
+    // #4137 landed the minijinja bump on 2026-12-01, the day after the
+    // fixture was recorded. With the revision's manifests at 3, #4036's
+    // bump has landed, and the commit to the line names the pull request.
+    let (landed, views) = built_from(
+        |_| {},
+        |git| {
+            for facts in git.facts.iter_mut().filter(|f| f.number == 4036) {
+                for bump in facts
+                    .files
+                    .iter_mut()
+                    .flat_map(|file| file.bumps.iter_mut())
+                {
+                    bump.now = Some("3".to_string());
+                }
+            }
+            let landing = |manifest: &str| Landing {
+                manifest: manifest.to_string(),
+                name: "minijinja".to_string(),
+                commit: "f8d46450fd196af4146ac8551aff6a7989751e1e".to_string(),
+                at: "2026-12-01T16:07:21Z".parse().unwrap(),
+                subject: "Bump minijinja to 3 (#4137)".to_string(),
+                by: Some(4137),
+            };
+            git.landings.insert(
+                4036,
+                vec![
+                    landing("candle-examples/Cargo.toml"),
+                    landing("candle-wasm-examples/chat-template/Cargo.toml"),
+                ],
+            );
+        },
+    );
+    let check = checks(&landed, 4036)
+        .iter()
+        .find(|check| check.name() == "bump-landed")
+        .expect("bump-landed");
+    let Check::BumpLanded { bumps, landings } = check else {
+        panic!("{check:?}");
+    };
+    assert_eq!(bumps.len(), 1);
+    assert_eq!(bumps[0].manifests.len(), 2);
+    assert_eq!(landings.len(), 2);
+    let evidence = "minijinja from 2 to 3 (the revision requires 3); landed by ";
+    let html = report::html(&landed, &views).unwrap();
+    assert!(
+        row(&html, 4036).contains(&format!(
+            "<li><a href=\"#check-bump-landed\">bumps what the revision has</a>: {evidence}\
+             <a href=\"https://github.com/huggingface/candle/pull/4137\">#4137</a> (<a \
+             href=\"https://github.com/huggingface/candle/commit/\
+             f8d46450fd196af4146ac8551aff6a7989751e1e\">f8d46450</a>, 2026-12-01)</li>"
+        )),
+        "{}",
+        row(&html, 4036)
+    );
+    // The overview's May close list gains it.
+    let may_close = |html: &str| -> usize {
+        let at = html
+            .find("<h3>May close <span class=\"tally\" data-all=\"")
+            .unwrap();
+        let rest = &html[at..];
+        let from = rest.find("data-all=\"").unwrap() + "data-all=\"".len();
+        rest[from..rest[from..].find('"').unwrap() + from]
+            .parse()
+            .unwrap()
+    };
+    let (before, before_views) = built();
+    let before_html = report::html(&before, &before_views).unwrap();
+    assert_eq!(may_close(&html), may_close(&before_html) + 1);
+    let text = report::text(&landed);
+    assert!(text.contains(&format!(
+        "check: bumps what the revision has: {evidence}#4137 (f8d46450, 2026-12-01)\n"
+    )));
+    // Before the landing, the bump is open work.
+    assert!(
+        checks(&report(), 4036)
+            .iter()
+            .all(|c| c.name() != "bump-landed")
+    );
 }
 
 #[test]
@@ -344,6 +443,7 @@ fn every_format_shows_the_checks_with_their_evidence() {
     assert!(html.contains(
         "<li><a href=\"#checks\">44 principle checks broken</a> by 27 pull requests: \
          <a href=\"#check-already-merged\">already merged</a> 0, \
+         <a href=\"#check-bump-landed\">bumps what the revision has</a> 0, \
          <a href=\"#check-fixes-closed\">fixes a closed issue</a> 3, "
     ));
 
@@ -357,9 +457,9 @@ fn every_format_shows_the_checks_with_their_evidence() {
          covers 400\n"
     ));
     assert!(text.contains(
-        "checks: already merged 0, fixes a closed issue 3, duplicates an open pull request 12, \
-         adds an end point and edits others 6, copies existing code 6, too large for one review \
-         17; 27 pull requests break one or more\n"
+        "checks: already merged 0, bumps what the revision has 0, fixes a closed issue 3, \
+         duplicates an open pull request 12, adds an end point and edits others 6, copies \
+         existing code 6, too large for one review 17; 27 pull requests break one or more\n"
     ));
 
     let csv = report::csv(&report);
