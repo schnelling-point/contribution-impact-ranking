@@ -94,7 +94,9 @@ pub fn requirements(text: &str) -> Option<BTreeMap<(String, String), Requirement
 /// doesn't list the crate under the bump's own table and key, the current
 /// version comes from the first table that lists the crate:
 /// `dependencies`, then `dev-dependencies` and `build-dependencies`, then
-/// a target's tables. Returns `None` if either side isn't valid TOML.
+/// a target's tables. A bump made in several tables is one bump when the
+/// revision requires the same version in each, and one per version
+/// otherwise. Returns `None` if either side isn't valid TOML.
 pub fn bumps(before: &str, after: &str, now: Option<&str>) -> Option<Vec<Bump>> {
     let (before, after) = (requirements(before)?, requirements(after)?);
     let now = now.and_then(requirements).unwrap_or_default();
@@ -122,13 +124,14 @@ pub fn bumps(before: &str, after: &str, now: Option<&str>) -> Option<Vec<Bump>> 
             Some((table_order(&key.0), bump))
         })
         .collect();
-    // The same bump in several tables counts once, and keeps the
-    // revision's current version from the first of those tables.
-    let same = |a: &Bump, b: &Bump| (&a.name, &a.from, &a.to) == (&b.name, &b.from, &b.to);
+    // The same bump in several tables counts once when the revision has
+    // the same version in each. When it doesn't, the revision has caught
+    // up in one table and not another, and each version is kept, in table
+    // order.
     found.sort_by(|(at, a), (bt, b)| {
         (&a.name, &a.from, &a.to, at).cmp(&(&b.name, &b.from, &b.to, bt))
     });
-    found.dedup_by(|(_, a), (_, b)| same(a, b));
+    found.dedup_by(|(_, a), (_, b)| a == b);
     Some(found.into_iter().map(|(_, bump)| bump).collect())
 }
 
@@ -349,21 +352,27 @@ mod tests {
     }
 
     #[test]
-    fn a_bump_in_two_tables_has_what_main_has_in_the_first() {
-        // Main requires a different version in each table. `0.8` sorts
-        // first, but `[dependencies]` represents the crate.
+    fn a_bump_in_two_tables_is_one_per_version_main_has() {
+        // Main requires a different version in each table, so the bump is
+        // kept once per version, `[dependencies]` first: main may have
+        // caught up with the bump in one table and not the other.
         let before = "[dependencies]\nrand = \"0.8\"\n[dev-dependencies]\nrand = \"0.8\"\n";
         let after = "[dependencies]\nrand = \"0.9\"\n[dev-dependencies]\nrand = \"0.9\"\n";
-        let now = "[dependencies]\nrand = \"0.8.5\"\n[dev-dependencies]\nrand = \"0.8\"\n";
-        assert_eq!(
-            bumps(before, after, Some(now)).unwrap(),
-            [Bump {
-                name: "rand".into(),
-                from: "0.8".into(),
-                to: "0.9".into(),
-                now: Some("0.8.5".into()),
-            }]
-        );
+        let now = "[dependencies]\nrand = \"0.9\"\n[dev-dependencies]\nrand = \"0.8\"\n";
+        let bump = |now: &str| Bump {
+            name: "rand".into(),
+            from: "0.8".into(),
+            to: "0.9".into(),
+            now: Some(now.into()),
+        };
+        let found = bumps(before, after, Some(now)).unwrap();
+        assert_eq!(found, [bump("0.9"), bump("0.8")]);
+        assert!(!all_landed(&found.iter().collect::<Vec<_>>()));
+        // Once main has it in both tables, it is one landed bump.
+        let caught_up = "[dependencies]\nrand = \"0.9\"\n[dev-dependencies]\nrand = \"0.9\"\n";
+        let found = bumps(before, after, Some(caught_up)).unwrap();
+        assert_eq!(found, [bump("0.9")]);
+        assert!(all_landed(&found.iter().collect::<Vec<_>>()));
     }
 
     #[test]
