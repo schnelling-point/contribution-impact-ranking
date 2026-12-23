@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use semver::{Version, VersionReq};
+use semver::{Op, Prerelease, Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
 /// The tables that list dependencies, both at the top level of a manifest
@@ -141,8 +141,8 @@ pub fn is_manifest(path: &str) -> bool {
 /// lowest version `to` names, or every version it admits is newer. Both
 /// are requirements as a manifest writes them (`3`, `0.29`, `=0.3.104`,
 /// `>=1, <2`), each taken at the lowest version its first comparator
-/// names, with a missing minor or patch read as 0 and a prerelease kept.
-/// False when either doesn't parse or names no version, as `*` doesn't.
+/// admits (see `lowest_of`). False when either doesn't parse or has no
+/// lowest version, as `*` and `<2` don't.
 pub fn landed(now: &str, to: &str) -> bool {
     let (Ok(now), Some(to)) = (VersionReq::parse(now), lowest(to)) else {
         return false;
@@ -166,7 +166,11 @@ fn lowest(req: &str) -> Option<Version> {
     lowest_of(&VersionReq::parse(req).ok()?)
 }
 
-/// The lowest version a requirement's first comparator names.
+/// The lowest version a requirement's first comparator admits: the version
+/// it names, with a missing minor or patch read as 0 and a prerelease
+/// kept, or, for `>`, the version after the one it names (`>1.0.0` admits
+/// 1.0.1 first, `>1.0` 1.1.0, `>1` 2.0.0, and `>1.0.0-rc.1` the release).
+/// `None` for a comparator that only bounds versions from above.
 fn lowest_of(req: &VersionReq) -> Option<Version> {
     let first = req.comparators.first()?;
     let mut version = Version::new(
@@ -175,6 +179,14 @@ fn lowest_of(req: &VersionReq) -> Option<Version> {
         first.patch.unwrap_or(0),
     );
     version.pre = first.pre.clone();
+    match first.op {
+        Op::Less | Op::LessEq => return None,
+        Op::Greater if !version.pre.is_empty() => version.pre = Prerelease::EMPTY,
+        Op::Greater if first.patch.is_some() => version.patch += 1,
+        Op::Greater if first.minor.is_some() => version.minor += 1,
+        Op::Greater => version.major += 1,
+        _ => {}
+    }
     Some(version)
 }
 
@@ -417,6 +429,16 @@ mod tests {
         assert!(landed("=1.0.0-rc.1", "=1.0.0-rc.1"));
         assert!(landed("1.0.0", "1.0.0-rc.1"));
         assert!(!landed("=1.0.0-rc.1", "1.0.0"));
+        // An exclusive lower bound starts after the version it names.
+        assert!(!landed("=1.0.0", ">1.0.0"));
+        assert!(landed("1.0.1", ">1.0.0"));
+        assert!(landed(">1.0.0", "1.0.1"));
+        assert!(!landed("=1.0.0", ">1.0"));
+        assert!(landed("1.1", ">1.0"));
+        assert!(landed("2", ">1"));
+        assert!(landed("1.0.0", ">1.0.0-rc.1"));
+        // A bump that only bounds from above has no lowest version.
+        assert!(!landed("1", "<2"));
         // Nothing to compare.
         assert!(!landed("*", "1"));
         assert!(!landed("1", "not a version"));
