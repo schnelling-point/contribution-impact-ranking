@@ -432,7 +432,7 @@ pub fn gather(
         let beyond = f
             .files
             .iter()
-            .any(|file| !manifest::is_manifest(&file.path));
+            .any(|file| !manifest::is_manifest(&file.path) || file.beyond_bumps);
         if beyond || !manifest::all_landed(&bumps) {
             continue;
         }

@@ -135,6 +135,70 @@ pub fn bumps(before: &str, after: &str, now: Option<&str>) -> Option<Vec<Bump>> 
     Some(found.into_iter().map(|(_, bump)| bump).collect())
 }
 
+/// Whether the change from `before` to `after` changes nothing in the
+/// manifest but the versions of the dependencies it bumps: with each
+/// bumped version put back, the two documents are equal. False when it
+/// also changes a dependency's features, adds or removes a dependency, or
+/// edits anything else, such as the package's own version. `None` if
+/// either side isn't valid TOML.
+pub fn only_bumps(before: &str, after: &str) -> Option<bool> {
+    let before: toml::Table = before.parse().ok()?;
+    let mut after: toml::Table = after.parse().ok()?;
+    let mut paths: Vec<Vec<String>> = TABLES.iter().map(|table| vec![table.to_string()]).collect();
+    paths.push(vec!["workspace".to_string(), "dependencies".to_string()]);
+    if let Some(targets) = before.get("target").and_then(toml::Value::as_table) {
+        for target in targets.keys() {
+            for table in TABLES {
+                paths.push(vec![
+                    "target".to_string(),
+                    target.clone(),
+                    table.to_string(),
+                ]);
+            }
+        }
+    }
+    for path in paths {
+        let Some(was) = lookup(&before, &path).and_then(toml::Value::as_table) else {
+            continue;
+        };
+        let Some(now) = lookup_mut(&mut after, &path).and_then(toml::Value::as_table_mut) else {
+            continue;
+        };
+        for (key, spec) in now.iter_mut() {
+            match (was.get(key), spec) {
+                (Some(toml::Value::String(old)), toml::Value::String(new)) => *new = old.clone(),
+                (Some(toml::Value::Table(old)), toml::Value::Table(new)) => {
+                    if let (Some(toml::Value::String(old)), Some(toml::Value::String(new))) =
+                        (old.get("version"), new.get_mut("version"))
+                    {
+                        *new = old.clone();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(before == after)
+}
+
+fn lookup<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a toml::Value> {
+    let (first, rest) = path.split_first()?;
+    let mut value = table.get(first)?;
+    for part in rest {
+        value = value.as_table()?.get(part)?;
+    }
+    Some(value)
+}
+
+fn lookup_mut<'a>(table: &'a mut toml::Table, path: &[String]) -> Option<&'a mut toml::Value> {
+    let (first, rest) = path.split_first()?;
+    let mut value = table.get_mut(first)?;
+    for part in rest {
+        value = value.as_table_mut()?.get_mut(part)?;
+    }
+    Some(value)
+}
+
 /// Whether `path` is a Cargo manifest or lock file.
 pub fn is_manifest(path: &str) -> bool {
     matches!(path.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock"))
@@ -498,6 +562,39 @@ mod tests {
         assert_eq!(line_of(text, "dependencies", "half"), Some(16));
         assert_eq!(line_of(text, "dependencies", "tokio"), None);
         assert_eq!(line_of(text, "build-dependencies", "minijinja"), None);
+    }
+
+    #[test]
+    fn a_manifest_change_may_be_only_bumps() {
+        let before = "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
+                      minijinja = \"2\"\nrand08 = { package = \"rand\", version = \"0.8\" }\n\n\
+                      [target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n";
+        let bumped = before
+            .replace("\"2\"", "\"3\"")
+            .replace("version = \"0.8\"", "version = \"0.9\"")
+            .replace("\"0.2\"", "\"0.3\"");
+        assert_eq!(only_bumps(before, &bumped), Some(true));
+        assert_eq!(only_bumps(before, before), Some(true));
+        // Features, another dependency, a removed one, or the package
+        // itself are more than bumps.
+        let features = bumped.replace(
+            "version = \"0.9\" }",
+            "version = \"0.9\", features = [\"std\"] }",
+        );
+        assert_eq!(only_bumps(before, &features), Some(false));
+        assert_eq!(
+            only_bumps(before, &format!("{bumped}serde = \"1\"\n")),
+            Some(false)
+        );
+        assert_eq!(
+            only_bumps(before, &bumped.replace("libc = \"0.3\"\n", "")),
+            Some(false)
+        );
+        assert_eq!(
+            only_bumps(before, &bumped.replace("0.1.0", "0.2.0")),
+            Some(false)
+        );
+        assert_eq!(only_bumps(before, "not toml ["), None);
     }
 
     #[test]

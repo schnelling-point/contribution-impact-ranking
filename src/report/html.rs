@@ -1999,9 +1999,9 @@ fn principle(report: &Report, name: &str) -> String {
         }
         "bump-landed" => {
             "Every dependency it bumps is already at that version or newer on the revision, \
-             and it changes nothing but manifests and lock files: the bump landed in another \
-             form. The last commit to each dependency's line says where, and names the pull \
-             request when it is a squash merge. It only needs closing."
+             and it changes nothing else, in the manifests or beyond them: the bump landed in \
+             another form. The last commit to each dependency's line says where, and names the \
+             pull request when it is a squash merge. It only needs closing."
         }
         "fixes-closed" => {
             "An issue it says it fixes is already closed: the pull request may no longer be \

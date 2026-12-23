@@ -9,8 +9,9 @@
 //!   a pointer to what landed it.
 //! - *Bumps what the revision has:* every dependency it bumps is already
 //!   at that version or newer on the revision (see [`manifest::landed`]),
-//!   and it changes nothing but manifests and lock files: the bump landed
-//!   in another form, as candle's #4137 landed the minijinja bump of #4036.
+//!   and it changes nothing else, in the manifests or beyond them: the
+//!   bump landed in another form, as candle's #4137 landed the minijinja
+//!   bump of #4036.
 //!   The last commit to each dependency's line says where, and names the
 //!   pull request when it is a squash merge.
 //! - *Fixes a closed issue:* an issue the change claims to fix is closed,
@@ -176,10 +177,12 @@ pub struct Subject<'a> {
     /// The issues it claims to fix.
     pub claims: &'a [Fix],
     pub size: &'a Size,
-    /// The dependencies it bumps, and how many files it changes that
-    /// aren't manifests or lock files.
+    /// The dependencies it bumps; how many files it changes that aren't
+    /// manifests or lock files; and how many manifests it does more to
+    /// than bump versions.
     pub bumps: &'a [LandedBump],
     pub beyond_manifests: usize,
+    pub beyond_bumps: usize,
 }
 
 /// The data the checks compare a change with.
@@ -216,7 +219,7 @@ impl Checker<'_> {
             already_merged(subject.item.number, self.already_merged),
             bump_landed(
                 subject.bumps,
-                subject.beyond_manifests,
+                subject.beyond_manifests + subject.beyond_bumps,
                 self.landings
                     .get(&subject.item.number)
                     .map_or(&[], Vec::as_slice),
@@ -244,16 +247,13 @@ pub fn already_merged(number: u64, adds_nothing: &[u64]) -> Option<Check> {
 }
 
 /// The change's bumps, when there are some, the revision has them all
-/// (see [`manifest::landed`]) and the change touches nothing beyond
-/// manifests and lock files. `landings` is where the revision got the
-/// versions.
-pub fn bump_landed(
-    bumps: &[LandedBump],
-    beyond_manifests: usize,
-    landings: &[Landing],
-) -> Option<Check> {
+/// (see [`manifest::landed`]) and the change does nothing else: `beyond`
+/// is how many files it changes that aren't manifests or lock files, plus
+/// how many manifests it does more to than bump versions. `landings` is
+/// where the revision got the versions.
+pub fn bump_landed(bumps: &[LandedBump], beyond: usize, landings: &[Landing]) -> Option<Check> {
     let landed = !bumps.is_empty()
-        && beyond_manifests == 0
+        && beyond == 0
         && bumps.iter().all(|bump| {
             bump.now
                 .as_deref()
@@ -742,6 +742,7 @@ mod tests {
             size: &large,
             bumps: &[],
             beyond_manifests: 0,
+            beyond_bumps: 0,
         };
         assert!(checker.check(&subject(&closed)).is_empty());
         let open = change(1, 1, &[]);
@@ -778,7 +779,7 @@ mod tests {
             matches!(&check, Check::BumpLanded { bumps, landings } if bumps == &landed && landings.is_empty())
         );
         // One bump the revision lacks keeps the change open work, as does
-        // a change beyond the manifests; a change with no bumps isn't one.
+        // any change beyond the bumps; a change with no bumps isn't one.
         let open = [
             bump("minijinja", "3", Some("3")),
             bump("pyo3", "0.30", Some("0.29")),

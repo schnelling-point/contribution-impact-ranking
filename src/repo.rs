@@ -1325,10 +1325,13 @@ impl WorkClone {
                     .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
             };
             let (Some(before), Some(after)) = (text(&blobs[3 * n]), text(&blobs[3 * n + 1])) else {
+                files[i].beyond_bumps = true;
                 continue;
             };
             let now = text(&blobs[3 * n + 2]);
             files[i].bumps = manifest::bumps(&before, &after, now.as_deref()).unwrap_or_default();
+            files[i].beyond_bumps = files[i].old_path.is_some()
+                || !manifest::only_bumps(&before, &after).unwrap_or(false);
         }
         Ok(())
     }
@@ -1408,7 +1411,7 @@ impl WorkClone {
 
 /// The version of the format of [`Facts`] and of how they are read. Bump it
 /// when either changes, so that cached facts are read again.
-pub const FACTS_VERSION: i64 = 10;
+pub const FACTS_VERSION: i64 = 11;
 
 /// A function that finds a source file's items, returning `None` if the
 /// file doesn't parse.
@@ -1826,6 +1829,11 @@ pub struct FileFacts {
     /// version of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bumps: Vec<Bump>,
+    /// `Cargo.toml` only: the change does more to the manifest than bump
+    /// versions (see [`manifest::only_bumps`]), or adds, removes or moves
+    /// it, so its bumps aren't all it does there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub beyond_bumps: bool,
 }
 
 /// One added or removed line, with its line number on its own side of the
@@ -2820,6 +2828,23 @@ mod tests {
             [
                 ("Cargo.toml", &bump("rand", "0.8", "0.9", "0.8.5")),
                 ("a/Cargo.toml", &bump("minijinja", "2", "3", "2")),
+            ]
+        );
+        // The two bumped manifests change nothing else; c's is added and
+        // d's moved, which is more than a bump.
+        let beyond: Vec<(&str, bool)> = facts
+            .files
+            .iter()
+            .filter(|f| f.path.ends_with("Cargo.toml"))
+            .map(|f| (f.path.as_str(), f.beyond_bumps))
+            .collect();
+        assert_eq!(
+            beyond,
+            [
+                ("Cargo.toml", false),
+                ("a/Cargo.toml", false),
+                ("c/Cargo.toml", true),
+                ("d/Cargo.toml", true),
             ]
         );
     }

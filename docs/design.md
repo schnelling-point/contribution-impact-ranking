@@ -482,8 +482,9 @@ the checks its pull request breaks, with the evidence:
   every line it changes is already on it, because the same change landed
   under another pull request or was cherry-picked. It only needs closing.
 - **Bumps what the revision has.** Every dependency it bumps is already at
-  that version or newer on the revision, and it changes only manifests and
-  lock files: the bump landed in another form. Candle's #4036 bumps
+  that version or newer on the revision, and it changes nothing else, in
+  the manifests (features, other dependencies) or beyond them: the bump
+  landed in another form. Candle's #4036 bumps
   minijinja to 3 on a line that #4137 had already rewritten, so it
   conflicts with the revision instead of merging cleanly; the check reads
   the revision's requirement instead, and `git log -L` on the dependency's
