@@ -8,8 +8,9 @@
 //!   under another number or was cherry-picked. It only needs closing, with
 //!   a pointer to what landed it.
 //! - *Bumps what the revision has:* every dependency it bumps is already
-//!   at that version or newer on the revision (see [`manifest::landed`]),
-//!   and it changes nothing else, in the manifests or beyond them: the
+//!   at that version or newer on the revision (see
+//!   [`manifest::landed_bump`]), and it changes nothing else, in the
+//!   manifests or beyond them: the
 //!   bump landed in another form, as candle's #4137 landed the minijinja
 //!   bump of #4036.
 //!   The last commit to each dependency's line says where, and names the
@@ -247,18 +248,16 @@ pub fn already_merged(number: u64, adds_nothing: &[u64]) -> Option<Check> {
 }
 
 /// The change's bumps, when there are some, the revision has them all
-/// (see [`manifest::landed`]) and the change does nothing else: `beyond`
+/// (see [`manifest::landed_bump`]) and the change does nothing else: `beyond`
 /// is how many files it changes that aren't manifests or lock files, plus
 /// how many manifests it does more to than bump versions. `landings` is
 /// where the revision got the versions.
 pub fn bump_landed(bumps: &[LandedBump], beyond: usize, landings: &[Landing]) -> Option<Check> {
     let landed = !bumps.is_empty()
         && beyond == 0
-        && bumps.iter().all(|bump| {
-            bump.now
-                .as_deref()
-                .is_some_and(|now| manifest::landed(now, &bump.to))
-        });
+        && bumps
+            .iter()
+            .all(|bump| manifest::landed_bump(&bump.from, &bump.to, bump.now.as_deref()));
     landed.then(|| Check::BumpLanded {
         bumps: bumps.to_vec(),
         landings: landings.to_vec(),
@@ -764,7 +763,7 @@ mod tests {
     fn bumps_the_revision_has_all_caught_up_with_have_landed() {
         let bump = |name: &str, to: &str, now: Option<&str>| LandedBump {
             name: name.into(),
-            from: "1".into(),
+            from: "0.1".into(),
             to: to.into(),
             now: now.map(String::from),
             manifests: vec!["Cargo.toml".into()],
@@ -786,6 +785,13 @@ mod tests {
         ];
         assert_eq!(bump_landed(&open, 0, &[]), None);
         assert_eq!(bump_landed(&[bump("minijinja", "3", None)], 0, &[]), None);
+        // A rollback asks for what the revision doesn't have.
+        let rollback = LandedBump {
+            from: "3".into(),
+            to: "2".into(),
+            ..bump("minijinja", "2", Some("3"))
+        };
+        assert_eq!(bump_landed(&[rollback], 0, &[]), None);
         assert_eq!(bump_landed(&landed, 1, &[]), None);
         assert_eq!(bump_landed(&[], 0, &[]), None);
     }

@@ -220,13 +220,26 @@ pub fn landed(now: &str, to: &str) -> bool {
     now.matches(&to) || lowest_of(&now).is_some_and(|lowest| lowest > to)
 }
 
-/// Whether `bumps` have all landed (see [`landed`]), and there is at least
-/// one. A bump of a crate the revision's manifest doesn't list hasn't.
+/// Whether a bump from `from` to `to` has landed on a revision requiring
+/// `now`: it moves up, and `now` has `to` (see [`landed`]). A change that
+/// moves a requirement down asks for something the revision doesn't have,
+/// whatever it requires. `None` for `now` is a crate the revision's
+/// manifest doesn't list, which hasn't landed.
+pub fn landed_bump(from: &str, to: &str, now: Option<&str>) -> bool {
+    let upward = match (lowest(from), lowest(to)) {
+        (Some(from), Some(to)) => from < to,
+        _ => false,
+    };
+    upward && now.is_some_and(|now| landed(now, to))
+}
+
+/// Whether `bumps` have all landed (see [`landed_bump`]), and there is at
+/// least one.
 pub fn all_landed(bumps: &[&Bump]) -> bool {
     !bumps.is_empty()
         && bumps
             .iter()
-            .all(|bump| bump.now.as_deref().is_some_and(|now| landed(now, &bump.to)))
+            .all(|bump| landed_bump(&bump.from, &bump.to, bump.now.as_deref()))
 }
 
 fn lowest(req: &str) -> Option<Version> {
@@ -512,12 +525,20 @@ mod tests {
         assert!(landed("1.0.0", ">1.0.0-rc.1"));
         // A bump that only bounds from above has no lowest version.
         assert!(!landed("1", "<2"));
+        // A bump lands only upward: a rollback asks for what the revision
+        // doesn't have, even when the revision requires more.
+        assert!(landed_bump("2", "3", Some("3")));
+        assert!(landed_bump("0.8", "0.9", Some("0.9.2")));
+        assert!(!landed_bump("3", "2", Some("3")));
+        assert!(!landed_bump("3", "2", Some("2")));
+        assert!(!landed_bump("0.8", "0.8.0", Some("0.8")));
+        assert!(!landed_bump("2", "3", None));
         // Nothing to compare.
         assert!(!landed("*", "1"));
         assert!(!landed("1", "not a version"));
         let bump = |to: &str, now: Option<&str>| Bump {
             name: "x".into(),
-            from: "1".into(),
+            from: "0.1".into(),
             to: to.into(),
             now: now.map(String::from),
         };
