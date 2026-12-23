@@ -891,30 +891,24 @@ impl WorkClone {
     }
 
     /// Where `rev` got its requirement for the crate `name` in the manifest
-    /// at `path`: the last commit on `rev` that changed the line listing
-    /// the crate, as `git log -L` follows it. That line starts with the key
-    /// the manifest lists the crate under: its name, or another key with
-    /// `package = "<name>"`. `None` when `rev` has no manifest at `path`,
-    /// the manifest doesn't list the crate with a version, or git finds no
-    /// commit for the line.
+    /// at `path`: the last commit on `rev` that changed the line giving the
+    /// crate's version, as `git log -L` follows it. The line is the one in
+    /// the table that [`manifest::bumps`] takes the current version from
+    /// (see [`manifest::listing`] and [`manifest::line_of`]). `None` when
+    /// `rev` has no manifest at `path`, the manifest doesn't list the crate
+    /// with a version, or git finds no commit for the line.
     pub fn landing(&self, rev: &str, path: &str, name: &str) -> Result<Option<Landing>> {
         let Some(text) = self.files(rev, &[path])?.remove(0) else {
             return Ok(None);
         };
-        let Some(requirements) = manifest::requirements(&String::from_utf8_lossy(&text)) else {
+        let text = String::from_utf8_lossy(&text);
+        let Some((at, key)) = manifest::listing(&text, name) else {
             return Ok(None);
         };
-        let Some(((_, key), _)) = requirements.iter().find(|(_, (listed, _))| listed == name)
-        else {
+        let Some(line) = manifest::line_of(&text, &at, &key) else {
             return Ok(None);
         };
-        // The key is a regex to git; a crate name needs no escaping, and
-        // anything else isn't looked for.
-        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-        if key.is_empty() || !key.chars().all(plain) {
-            return Ok(None);
-        }
-        let range = format!("/^{key} *=/,+1:{path}");
+        let range = format!("{line},{line}:{path}");
         let mut args: Vec<&str> = PINNED.to_vec();
         args.extend([
             "log",
@@ -2233,11 +2227,13 @@ mod tests {
         let root = dir.path().join("source");
         std::fs::create_dir_all(&root).unwrap();
         testing::git(&root, &["init", "-q", "-b", "main"]);
+        // The dev dependency on minijinja comes first in the file, and is
+        // never bumped; the runtime dependency is the one bumps follow.
         let manifest = |minijinja: &str, dev: &str| {
             format!(
-                "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
-                 minijinja = {minijinja}\nrand08 = {{ package = \"rand\", version = \"0.8\" }}\n\
-                 {dev}"
+                "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[dev-dependencies]\n\
+                 minijinja = \"2\"\n{dev}\n[dependencies]\n\
+                 minijinja = {minijinja}\nrand08 = {{ package = \"rand\", version = \"0.8\" }}\n"
             )
         };
         testing::write(&root, "Cargo.toml", &manifest("\"2\"", ""));
@@ -2245,11 +2241,7 @@ mod tests {
         let bumped = "{ version = \"3\", features = [\"serde\"] }";
         testing::write(&root, "Cargo.toml", &manifest(bumped, ""));
         let landed = testing::commit(&root, "Bump minijinja to 3 (#4137)");
-        testing::write(
-            &root,
-            "Cargo.toml",
-            &manifest(bumped, "\n[dev-dependencies]\nserde = \"1\"\n"),
-        );
+        testing::write(&root, "Cargo.toml", &manifest(bumped, "serde = \"1\"\n"));
         let main = testing::commit(&root, "Add serde for tests");
 
         let work = WorkClone::open(&dir.path().join("work.git"), &root).unwrap();

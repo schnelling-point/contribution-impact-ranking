@@ -141,8 +141,8 @@ pub fn is_manifest(path: &str) -> bool {
 /// lowest version `to` names, or every version it admits is newer. Both
 /// are requirements as a manifest writes them (`3`, `0.29`, `=0.3.104`,
 /// `>=1, <2`), each taken at the lowest version its first comparator
-/// names, with a missing minor or patch read as 0. False when either
-/// doesn't parse or names no version, as `*` doesn't.
+/// names, with a missing minor or patch read as 0 and a prerelease kept.
+/// False when either doesn't parse or names no version, as `*` doesn't.
 pub fn landed(now: &str, to: &str) -> bool {
     let (Ok(now), Some(to)) = (VersionReq::parse(now), lowest(to)) else {
         return false;
@@ -169,11 +169,65 @@ fn lowest(req: &str) -> Option<Version> {
 /// The lowest version a requirement's first comparator names.
 fn lowest_of(req: &VersionReq) -> Option<Version> {
     let first = req.comparators.first()?;
-    Some(Version::new(
+    let mut version = Version::new(
         first.major,
         first.minor.unwrap_or(0),
         first.patch.unwrap_or(0),
-    ))
+    );
+    version.pre = first.pre.clone();
+    Some(version)
+}
+
+/// The table and key that list the crate `name` in the manifest `text`,
+/// as [`bumps`] picks the current version of a bump: from the first table
+/// listing the crate, in [`table_order`]. `None` when no table lists it
+/// with a version, or `text` isn't valid TOML.
+pub fn listing(text: &str, name: &str) -> Option<(String, String)> {
+    requirements(text)?
+        .into_iter()
+        .filter(|(_, (listed, _))| listed == name)
+        .min_by_key(|((at, _), _)| table_order(at))
+        .map(|(key, _)| key)
+}
+
+/// The line of the manifest `text`, counted from 1, that gives the
+/// version of the dependency under `key` in table `at`: the line `key =
+/// ...` under the header `[at]`, or the line `version = ...` under the
+/// header `[at.key]`. Headers are compared without quotes or spaces, so
+/// `target.cfg(unix).dependencies` matches
+/// `[target.'cfg(unix)'.dependencies]`. `None` when there is no such line.
+pub fn line_of(text: &str, at: &str, key: &str) -> Option<usize> {
+    let plain = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !matches!(c, '\'' | '"' | ' ' | '\t'))
+            .collect()
+    };
+    let (table, own) = (plain(at), plain(&format!("{at}.{key}")));
+    let mut header = String::new();
+    for (i, line) in text.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix('[')
+            && let Some(name) = rest.trim_start_matches('[').split(']').next()
+        {
+            header = plain(name);
+            continue;
+        }
+        let wanted = if header == table {
+            key
+        } else if header == own {
+            "version"
+        } else {
+            continue;
+        };
+        let assigns = trimmed
+            .strip_prefix(wanted)
+            .or_else(|| trimmed.strip_prefix(&format!("\"{wanted}\"")))
+            .is_some_and(|rest| rest.trim_start().starts_with('='));
+        if assigns {
+            return Some(i + 1);
+        }
+    }
+    None
 }
 
 /// Where a revision got its requirement for a dependency: the last commit
@@ -359,6 +413,10 @@ mod tests {
         assert!(landed("1.48.0", "1.44.1"));
         assert!(landed("0.9.2", "0.9.0"));
         assert!(landed(">=1, <2", "1.2"));
+        // A prerelease keeps its identifier on both sides.
+        assert!(landed("=1.0.0-rc.1", "=1.0.0-rc.1"));
+        assert!(landed("1.0.0", "1.0.0-rc.1"));
+        assert!(!landed("=1.0.0-rc.1", "1.0.0"));
         // Nothing to compare.
         assert!(!landed("*", "1"));
         assert!(!landed("1", "not a version"));
@@ -378,6 +436,37 @@ mod tests {
         ]));
         assert!(!all_landed(&[&bump("3", None)]));
         assert!(!all_landed(&[]));
+    }
+
+    #[test]
+    fn the_line_of_a_requirement_is_found_under_its_table() {
+        let text = "[package]\nname = \"x\"\n\n[dev-dependencies]\nminijinja = \"2\"\n\n\
+                    [dependencies]\nserde = \"1\"\nminijinja = { version = \"3\" }\n\
+                    rand08 = { package = \"rand\", version = \"0.8\" }\n\n\
+                    [target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n\n\
+                    [dependencies.half]\nversion = \"2\"\nfeatures = [\"serde\"]\n";
+        // The crate's listing follows the table order bumps use, so a
+        // runtime dependency wins over a dev dependency listed earlier.
+        assert_eq!(
+            listing(text, "minijinja"),
+            Some(("dependencies".to_string(), "minijinja".to_string()))
+        );
+        assert_eq!(
+            listing(text, "rand"),
+            Some(("dependencies".to_string(), "rand08".to_string()))
+        );
+        assert_eq!(listing(text, "tokio"), None);
+        assert_eq!(line_of(text, "dependencies", "minijinja"), Some(9));
+        assert_eq!(line_of(text, "dev-dependencies", "minijinja"), Some(5));
+        assert_eq!(line_of(text, "dependencies", "rand08"), Some(10));
+        assert_eq!(
+            line_of(text, "target.cfg(unix).dependencies", "libc"),
+            Some(13)
+        );
+        // A dependency written as its own table gives its version line.
+        assert_eq!(line_of(text, "dependencies", "half"), Some(16));
+        assert_eq!(line_of(text, "dependencies", "tokio"), None);
+        assert_eq!(line_of(text, "build-dependencies", "minijinja"), None);
     }
 
     #[test]
