@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fork::BranchOutcome;
 use crate::items;
-use crate::manifest::{self, Bump};
+use crate::manifest::{self, Bump, Landing};
 use crate::model::{ChangedFile, FileStatus};
 
 /// Every path in a commit's tree: the files, plus the directories that
@@ -890,6 +890,58 @@ impl WorkClone {
         git(&self.path, &all)
     }
 
+    /// Where `rev` got its requirement for the crate `name` in the manifest
+    /// at `path`: the last commit on `rev` that changed the line giving the
+    /// crate's version, as `git log -L` follows it. The line is the one in
+    /// the table that [`manifest::bumps`] takes the current version from
+    /// (see [`manifest::listing`] and [`manifest::line_of`]). `None` when
+    /// `rev` has no manifest at `path`, the manifest doesn't list the crate
+    /// with a version, or git finds no commit for the line.
+    pub fn landing(&self, rev: &str, path: &str, name: &str) -> Result<Option<Landing>> {
+        let Some(text) = self.files(rev, &[path])?.remove(0) else {
+            return Ok(None);
+        };
+        let text = String::from_utf8_lossy(&text);
+        let Some((at, key)) = manifest::listing(&text, name) else {
+            return Ok(None);
+        };
+        let Some(line) = manifest::line_of(&text, &at, &key) else {
+            return Ok(None);
+        };
+        let range = format!("{line},{line}:{path}");
+        let mut args: Vec<&str> = PINNED.to_vec();
+        args.extend([
+            "log",
+            "-1",
+            "-s",
+            "--format=%H%x00%ct%x00%s",
+            "-L",
+            &range,
+            rev,
+        ]);
+        let out = run(&self.path, &args)?;
+        if !out.status.success() {
+            // The line isn't in the file, or isn't followed: no landing.
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut parts = text.trim_end_matches('\n').splitn(3, '\0');
+        let (Some(commit), Some(seconds), Some(subject)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return Ok(None);
+        };
+        let at = Timestamp::from_second(seconds.parse()?)?;
+        Ok(Some(Landing {
+            manifest: path.to_string(),
+            name: name.to_string(),
+            commit: commit.to_string(),
+            at,
+            subject: subject.to_string(),
+            by: manifest::squashed_from(subject),
+        }))
+    }
+
     /// git's version, as `git --version` prints it. Another version of git
     /// may merge differently.
     pub fn version(&self) -> Result<String> {
@@ -1273,10 +1325,13 @@ impl WorkClone {
                     .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
             };
             let (Some(before), Some(after)) = (text(&blobs[3 * n]), text(&blobs[3 * n + 1])) else {
+                files[i].beyond_bumps = true;
                 continue;
             };
             let now = text(&blobs[3 * n + 2]);
             files[i].bumps = manifest::bumps(&before, &after, now.as_deref()).unwrap_or_default();
+            files[i].beyond_bumps = files[i].old_path.is_some()
+                || !manifest::only_bumps(&before, &after).unwrap_or(false);
         }
         Ok(())
     }
@@ -1356,7 +1411,7 @@ impl WorkClone {
 
 /// The version of the format of [`Facts`] and of how they are read. Bump it
 /// when either changes, so that cached facts are read again.
-pub const FACTS_VERSION: i64 = 10;
+pub const FACTS_VERSION: i64 = 11;
 
 /// A function that finds a source file's items, returning `None` if the
 /// file doesn't parse.
@@ -1774,6 +1829,11 @@ pub struct FileFacts {
     /// version of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bumps: Vec<Bump>,
+    /// `Cargo.toml` only: the change does more to the manifest than bump
+    /// versions (see [`manifest::only_bumps`]), or adds, removes or moves
+    /// it, so its bumps aren't all it does there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub beyond_bumps: bool,
 }
 
 /// One added or removed line, with its line number on its own side of the
@@ -2168,6 +2228,55 @@ fn detail(stderr: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_landing_is_the_last_commit_to_the_dependency_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("source");
+        std::fs::create_dir_all(&root).unwrap();
+        testing::git(&root, &["init", "-q", "-b", "main"]);
+        // The dev dependency on minijinja comes first in the file, and is
+        // never bumped; the runtime dependency is the one bumps follow.
+        let manifest = |minijinja: &str, dev: &str| {
+            format!(
+                "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[dev-dependencies]\n\
+                 minijinja = \"2\"\n{dev}\n[dependencies]\n\
+                 minijinja = {minijinja}\nrand08 = {{ package = \"rand\", version = \"0.8\" }}\n"
+            )
+        };
+        testing::write(&root, "Cargo.toml", &manifest("\"2\"", ""));
+        let start = testing::commit(&root, "start");
+        let bumped = "{ version = \"3\", features = [\"serde\"] }";
+        testing::write(&root, "Cargo.toml", &manifest(bumped, ""));
+        let landed = testing::commit(&root, "Bump minijinja to 3 (#4137)");
+        testing::write(&root, "Cargo.toml", &manifest(bumped, "serde = \"1\"\n"));
+        let main = testing::commit(&root, "Add serde for tests");
+
+        let work = WorkClone::open(&dir.path().join("work.git"), &root).unwrap();
+        let landing = work
+            .landing(&main, "Cargo.toml", "minijinja")
+            .unwrap()
+            .unwrap();
+        assert_eq!(landing.commit, landed);
+        assert_eq!(landing.subject, "Bump minijinja to 3 (#4137)");
+        assert_eq!(landing.by, Some(4137));
+        assert_eq!(landing.manifest, "Cargo.toml");
+        assert_eq!(landing.name, "minijinja");
+        // A crate listed under another key is followed by that key.
+        let rand = work.landing(&main, "Cargo.toml", "rand").unwrap().unwrap();
+        assert_eq!((rand.commit, rand.by), (start, None));
+        // A crate the manifest doesn't list, or a missing manifest, has no
+        // landing.
+        assert_eq!(
+            work.landing(&main, "Cargo.toml", "serde_json").unwrap(),
+            None
+        );
+        assert_eq!(
+            work.landing(&main, "other/Cargo.toml", "minijinja")
+                .unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn name_status_keeps_rename_sources_but_not_copy_sources() {
@@ -2719,6 +2828,23 @@ mod tests {
             [
                 ("Cargo.toml", &bump("rand", "0.8", "0.9", "0.8.5")),
                 ("a/Cargo.toml", &bump("minijinja", "2", "3", "2")),
+            ]
+        );
+        // The two bumped manifests change nothing else; c's is added and
+        // d's moved, which is more than a bump.
+        let beyond: Vec<(&str, bool)> = facts
+            .files
+            .iter()
+            .filter(|f| f.path.ends_with("Cargo.toml"))
+            .map(|f| (f.path.as_str(), f.beyond_bumps))
+            .collect();
+        assert_eq!(
+            beyond,
+            [
+                ("Cargo.toml", false),
+                ("a/Cargo.toml", false),
+                ("c/Cargo.toml", true),
+                ("d/Cargo.toml", true),
             ]
         );
     }

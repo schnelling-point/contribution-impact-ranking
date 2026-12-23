@@ -16,7 +16,7 @@ use anyhow::Result;
 use jiff::Timestamp;
 use serde::Serialize;
 
-use crate::checks::{Check, Checker, Subject};
+use crate::checks::{Check, Checker, LandedBump, Subject};
 use crate::claims::{self, Claims};
 use crate::classify::{Classifier, Touch};
 use crate::codegraph::CodeGraph;
@@ -25,7 +25,7 @@ use crate::conflicts::Conflicts;
 use crate::fixes::{Finder, How};
 use crate::fixtures::to_ascii_json;
 use crate::local::LocalFacts;
-use crate::manifest::Bump;
+use crate::manifest::{self, Bump};
 use crate::model::{Item, ItemKind, ItemState};
 use crate::order::{self, Candidate, Lane};
 use crate::problems::{self, Problem};
@@ -522,17 +522,13 @@ fn reported(item: &Item, numbers: &[u64]) -> bool {
         }
 }
 
-/// Whether `path` is a Cargo manifest or lock file.
-fn is_manifest(path: &str) -> bool {
-    matches!(path.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock"))
-}
-
 /// The dependencies a change bumps according to its facts, one entry per
 /// bump with the manifests it is in, and, if there are any, how many files
-/// the change touches that aren't manifests or lock files.
-fn bumps_of(facts: Option<&Facts>) -> (Vec<BumpReport>, usize) {
+/// the change touches that aren't manifests or lock files, and how many
+/// manifests it does more to than bump versions.
+fn bumps_of(facts: Option<&Facts>) -> (Vec<BumpReport>, usize, usize) {
     let Some(facts) = facts else {
-        return (Vec::new(), 0);
+        return (Vec::new(), 0, 0);
     };
     let mut bumps: BTreeMap<&Bump, Vec<String>> = BTreeMap::new();
     for file in &facts.files {
@@ -541,9 +537,14 @@ fn bumps_of(facts: Option<&Facts>) -> (Vec<BumpReport>, usize) {
         }
     }
     if bumps.is_empty() {
-        return (Vec::new(), 0);
+        return (Vec::new(), 0, 0);
     }
-    let beyond = facts.files.iter().filter(|f| !is_manifest(&f.path)).count();
+    let beyond = facts
+        .files
+        .iter()
+        .filter(|f| !manifest::is_manifest(&f.path))
+        .count();
+    let beyond_bumps = facts.files.iter().filter(|f| f.beyond_bumps).count();
     let bumps = bumps
         .into_iter()
         .map(|(bump, manifests)| BumpReport {
@@ -554,7 +555,7 @@ fn bumps_of(facts: Option<&Facts>) -> (Vec<BumpReport>, usize) {
             manifests,
         })
         .collect();
-    (bumps, beyond)
+    (bumps, beyond, beyond_bumps)
 }
 
 /// The dependencies that `changes` bump, each with the changes that bump
@@ -727,6 +728,7 @@ impl Report {
             issues: &issues,
             repeats: inputs.repeats,
             already_merged: &conflicts.adds_nothing,
+            landings: &gathered.landings,
         };
         let mut issue_topics: HashMap<u64, Vec<String>> = HashMap::new();
         let mut topics_of_issue = |number: u64| -> Vec<String> {
@@ -837,7 +839,17 @@ impl Report {
                 classification.types.iter().map(|t| t.name.as_str()),
                 inputs.unbatched,
             );
-            let (bumps, beyond_manifests) = bumps_of(current);
+            let (bumps, beyond_manifests, beyond_bumps) = bumps_of(current);
+            let landed_bumps: Vec<LandedBump> = bumps
+                .iter()
+                .map(|bump| LandedBump {
+                    name: bump.name.clone(),
+                    from: bump.from.clone(),
+                    to: bump.to.clone(),
+                    now: bump.now.clone(),
+                    manifests: bump.manifests.clone(),
+                })
+                .collect();
             let size = scorer.size(&own);
             let claims = finder.claims(item, |number| issues.contains_key(&number));
             let checks = checker.check(&Subject {
@@ -845,6 +857,9 @@ impl Report {
                 classification: &classification,
                 claims: &claims,
                 size: &size,
+                bumps: &landed_bumps,
+                beyond_manifests,
+                beyond_bumps,
             });
             reports.push(ChangeReport {
                 number: item.number,

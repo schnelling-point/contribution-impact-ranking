@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use super::{BumpReport, ChangeReport, Report, TopicTag, ascii, numbered};
-use crate::checks::{self, Check, ClosedIssue, Edited};
+use crate::checks::{self, Check, ClosedIssue, Edited, LandedBump};
 use crate::claims::Claims;
 use crate::config::{Rank, Waiting};
 use crate::fixes::How;
+use crate::manifest::Landing;
 use crate::order::Lane;
 use crate::repeats::Added;
 use crate::scores::{self, Reason, Risk, Size, Tier, Votes};
@@ -818,6 +819,54 @@ pub(super) fn describe_hours(hours: f64) -> String {
 }
 
 /// A check a change breaks and its evidence: `too large for one review:
+/// A bump the revision has: `minijinja from 2 to 3 (the revision requires
+/// 3)`.
+pub(super) fn describe_bump(bump: &LandedBump) -> String {
+    format!(
+        "{} from {} to {} (the revision requires {})",
+        bump.name,
+        bump.from,
+        bump.to,
+        bump.now.as_deref().unwrap_or("nothing")
+    )
+}
+
+/// The landings with a distinct commit, in order: a commit that changed
+/// several manifests is one landing.
+pub(super) fn landings_once(landings: &[Landing]) -> impl Iterator<Item = &Landing> {
+    let mut seen = std::collections::HashSet::new();
+    landings
+        .iter()
+        .filter(move |landing| seen.insert(landing.commit.as_str()))
+}
+
+/// The first eight characters of a commit hash.
+pub(super) fn short(commit: &str) -> &str {
+    commit.get(..8).unwrap_or(commit)
+}
+
+/// The bumps a change makes that the revision has, and where it got them:
+/// `minijinja from 2 to 3 (the revision requires 3); landed by #4137
+/// (f8d46450, 2026-12-01)`. A landing whose commit isn't a squash merge is
+/// given by its hash and subject.
+pub(super) fn describe_landed(bumps: &[LandedBump], landings: &[Landing]) -> String {
+    let bumps: Vec<String> = bumps.iter().map(describe_bump).collect();
+    let mut text = bumps.join("; ");
+    let landed: Vec<String> = landings_once(landings)
+        .map(|landing| {
+            let day = landing.at.strftime("%Y-%m-%d");
+            match landing.by {
+                Some(number) => format!("#{number} ({}, {day})", short(&landing.commit)),
+                None => format!("{} ({}, {day})", short(&landing.commit), landing.subject),
+            }
+        })
+        .collect();
+    if !landed.is_empty() {
+        let _ = write!(text, "; landed by {}", landed.join(", "));
+    }
+    text
+}
+
 /// What change `number` is compared with: the branch it merges into, or
 /// the revision.
 pub(super) fn compared_with(report: &Report, number: u64) -> &str {
@@ -833,6 +882,7 @@ pub(super) fn describe_check(report: &Report, number: u64, check: &Check) -> Str
             "merges cleanly onto {} and changes no file there",
             compared_with(report, number)
         ),
+        Check::BumpLanded { bumps, landings } => describe_landed(bumps, landings),
         Check::FixesClosed { issues } => {
             let all: Vec<String> = issues
                 .iter()

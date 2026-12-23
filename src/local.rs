@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use anyhow::Result;
 
 use crate::conflicts::{self, Conflicts};
+use crate::manifest::{self, Bump, Landing};
 use crate::model::{Change, Item, ItemState};
 use crate::proposed;
 use crate::repo::{Advance, Facts, WorkClone};
@@ -63,6 +64,12 @@ pub struct LocalFacts {
     /// revision, for example because git is too old. Those changes then
     /// have no conflicts.
     pub conflicts_error: Option<String>,
+    /// For each open change that bumps dependencies the commit it is
+    /// compared with already has, at those versions or newer, and changes
+    /// only manifests and lock files (see [`manifest::all_landed`]): where
+    /// that commit got each version, for the dependencies git can place
+    /// (see [`WorkClone::landing`]).
+    pub landings: BTreeMap<u64, Vec<Landing>>,
     /// Each other branch whose changes' conflicts couldn't be found, with
     /// the reason. Those changes then have no conflicts.
     pub branch_conflicts_errors: BTreeMap<String, String>,
@@ -417,6 +424,31 @@ pub fn gather(
         .filter(|item| item.state == ItemState::Open)
         .map(|item| item.number)
         .collect();
+    // A bump the revision already has landed through some other change.
+    // For each open change whose bumps all have, find where.
+    let mut landings = BTreeMap::new();
+    for f in gathered.facts.iter().filter(|f| open.contains(&f.number)) {
+        let bumps: Vec<&Bump> = f.files.iter().flat_map(|file| file.bumps.iter()).collect();
+        let beyond = f
+            .files
+            .iter()
+            .any(|file| !manifest::is_manifest(&file.path) || file.beyond_bumps);
+        if beyond || !manifest::all_landed(&bumps) {
+            continue;
+        }
+        let at = match gathered.merges_into.get(&f.number) {
+            Some(branch) => gathered.branches[branch].as_deref().unwrap_or(rev),
+            None => rev,
+        };
+        let mut found = Vec::new();
+        for file in &f.files {
+            for bump in &file.bumps {
+                found.extend(work.landing(at, &file.path, &bump.name)?);
+            }
+        }
+        landings.insert(f.number, found);
+    }
+    gathered.landings = landings;
     // The open changes that have facts, grouped by the branch they merge
     // into, with `None` for the revision's branch.
     let mut compared: BTreeMap<Option<&str>, Vec<&Facts>> = BTreeMap::new();

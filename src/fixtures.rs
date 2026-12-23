@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::codegraph::CodeGraph;
 use crate::conflicts::Conflicts;
+use crate::manifest::Landing;
 use crate::model::Item;
 use crate::repeats::Repeats;
 use crate::repo::Facts;
@@ -128,6 +129,10 @@ pub struct GitFixture {
     /// branch it merges into.
     #[serde(default)]
     pub conflicts: Conflicts,
+    /// Where `rev` got the versions that landed bumps ask for (see
+    /// [`crate::local::LocalFacts::landings`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub landings: BTreeMap<u64, Vec<Landing>>,
     /// The repeated code at `rev`.
     #[serde(default)]
     pub repeats: Repeats,
