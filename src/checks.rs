@@ -2,6 +2,11 @@
 //! shouldn't, each with the evidence to put to its author. They are what a
 //! comment on the pull request would say.
 //!
+//! - *Already merged:* merged onto the revision, the change changes nothing
+//!   there (see [`Conflicts::adds_nothing`](crate::conflicts::Conflicts)):
+//!   every line it changes is already on it, because the same change landed
+//!   under another number or was cherry-picked. It only needs closing, with
+//!   a pointer to what landed it.
 //! - *Fixes a closed issue:* an issue the change claims to fix is closed,
 //!   so the change may no longer be needed, or should refer to another
 //!   issue. A claim is a closing reference, or a fixing keyword before the
@@ -48,6 +53,9 @@ use crate::workgraph::Duplicate;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "check", rename_all = "kebab-case")]
 pub enum Check {
+    /// Merged onto the revision, it changes nothing there: every line it
+    /// changes is already on it.
+    AlreadyMerged {},
     /// It fixes these issues, which are closed.
     FixesClosed { issues: Vec<ClosedIssue> },
     /// It duplicates these open changes, opened before it.
@@ -93,7 +101,8 @@ pub struct Edited {
 
 /// The name of each check, in the order the report lists them: the
 /// checks that most likely mean a change can be closed come first.
-pub const NAMES: [&str; 5] = [
+pub const NAMES: [&str; 6] = [
+    "already-merged",
     "fixes-closed",
     "duplicates",
     "edits-others",
@@ -106,11 +115,12 @@ impl Check {
     /// use.
     pub fn name(&self) -> &'static str {
         match self {
-            Check::FixesClosed { .. } => NAMES[0],
-            Check::Duplicates { .. } => NAMES[1],
-            Check::EditsOthers { .. } => NAMES[2],
-            Check::CopiesCode { .. } => NAMES[3],
-            Check::TooLarge { .. } => NAMES[4],
+            Check::AlreadyMerged {} => NAMES[0],
+            Check::FixesClosed { .. } => NAMES[1],
+            Check::Duplicates { .. } => NAMES[2],
+            Check::EditsOthers { .. } => NAMES[3],
+            Check::CopiesCode { .. } => NAMES[4],
+            Check::TooLarge { .. } => NAMES[5],
         }
     }
 }
@@ -119,6 +129,7 @@ impl Check {
 /// it.
 pub fn title(name: &str) -> &'static str {
     match name {
+        "already-merged" => "already merged",
         "fixes-closed" => "fixes a closed issue",
         "duplicates" => "duplicates an open pull request",
         "edits-others" => "adds an end point and edits others",
@@ -150,6 +161,10 @@ pub struct Checker<'a> {
     /// The repeated code at the revision, and what each change does to
     /// it.
     pub repeats: &'a Repeats,
+    /// The open changes that merge cleanly onto the revision, or onto the
+    /// branch they merge into, and change nothing there (see
+    /// [`Conflicts::adds_nothing`](crate::conflicts::Conflicts)).
+    pub already_merged: &'a [u64],
 }
 
 impl Checker<'_> {
@@ -161,6 +176,7 @@ impl Checker<'_> {
             return Vec::new();
         }
         [
+            already_merged(subject.item.number, self.already_merged),
             fixes_closed(subject.claims, self.repo, |n| self.issues.get(&n).copied()),
             duplicates(subject.item, self.duplicates, |n| {
                 self.changes.get(&n).copied()
@@ -173,6 +189,14 @@ impl Checker<'_> {
         .flatten()
         .collect()
     }
+}
+
+/// Whether `number` is among `adds_nothing`, the changes that merge
+/// cleanly onto the revision and change nothing there.
+pub fn already_merged(number: u64, adds_nothing: &[u64]) -> Option<Check> {
+    adds_nothing
+        .contains(&number)
+        .then_some(Check::AlreadyMerged {})
 }
 
 /// The issues of `repo` among `fixes` that `issue` reports as closed.
@@ -639,6 +663,7 @@ mod tests {
             changes: &changes,
             issues: &changes,
             repeats: &repeats,
+            already_merged: &[],
         };
         let classification = classifier.classify(&closed);
         let large = size(400.0);
@@ -654,11 +679,26 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_adds_nothing_to_the_revision_is_already_merged() {
+        assert_eq!(
+            already_merged(4036, &[4036, 4100]),
+            Some(Check::AlreadyMerged {})
+        );
+        assert_eq!(already_merged(4037, &[4036, 4100]), None);
+        assert_eq!(already_merged(4036, &[]), None);
+        assert_eq!(Check::AlreadyMerged {}.name(), "already-merged");
+    }
+
+    #[test]
     fn checks_serialize_with_their_name() {
         let check = Check::Duplicates { earlier: vec![3] };
         assert_eq!(
             serde_json::to_string(&check).unwrap(),
             r#"{"check":"duplicates","earlier":[3]}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Check::AlreadyMerged {}).unwrap(),
+            r#"{"check":"already-merged"}"#
         );
     }
 }

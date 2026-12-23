@@ -268,7 +268,9 @@ so the other factors decide most of each lane. Candle squares votes
 
 **Conflicts** come from `git merge-tree`. Each open pull request is merged
 onto the revision, or onto the branch it merges into. A pull request that
-doesn't merge cleanly says so and counts no conflicts. Pairs that both
+doesn't merge cleanly says so and counts no conflicts. One that merges
+cleanly and changes nothing is already merged (see [Checks](#checks)), and
+is in no pair. Pairs that both
 merge cleanly and change a file in common are merged together, onto the
 revision, only where the lines they change in such a file overlap or touch.
 Git can only conflict there, so the other pairs are counted as clean
@@ -476,6 +478,14 @@ a factor of the score.
 Each check is a principle that contribution guides ask for. Every row lists
 the checks its pull request breaks, with the evidence:
 
+- **Already merged.** Merged onto the revision, it changes nothing there:
+  every line it changes is already on it, because the same change landed
+  under another pull request or was cherry-picked. It only needs closing.
+  A dependency bump that another pull request landed in a different form
+  is not caught yet: Candle's #4036 bumps minijinja to 3 on a line that
+  #4137 had already rewritten, so the two edits of that line conflict
+  instead. Recognizing a bump whose version the revision's manifest
+  already admits is the next step.
 - **Fixes a closed issue.** It may no longer be needed: #3610, #3624 and
   #3646 all close #3582, which was closed after they were opened.
 - **Duplicates an earlier open pull request.** Only the later of a pair is

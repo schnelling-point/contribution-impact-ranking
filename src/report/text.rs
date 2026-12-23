@@ -347,7 +347,7 @@ pub fn text(report: &Report) -> String {
         &format!(
             "among the {} pull requests compared: {} overlapping pairs, \
              {} duplicate pairs in {} clusters; {} {} with {}, and {} pairs of the rest \
-             with each other",
+             with each other; {} already merged",
             report.compared,
             report.overlaps.len(),
             report.duplicates.len(),
@@ -359,7 +359,8 @@ pub fn text(report: &Report) -> String {
                 "conflict"
             },
             report.rev,
-            report.conflicts.pairs.len()
+            report.conflicts.pairs.len(),
+            report.conflicts.adds_nothing.len()
         ),
     );
     let clusters: Vec<String> = report
@@ -817,9 +818,21 @@ pub(super) fn describe_hours(hours: f64) -> String {
 }
 
 /// A check a change breaks and its evidence: `too large for one review:
+/// What change `number` is compared with: the branch it merges into, or
+/// the revision.
+pub(super) fn compared_with(report: &Report, number: u64) -> &str {
+    report.change(number).map_or(report.rev.as_str(), |change| {
+        change.compared_with(&report.rev)
+    })
+}
+
 /// 1491 effective lines, about 3.7 h; one review covers 400`.
 pub(super) fn describe_check(report: &Report, number: u64, check: &Check) -> String {
     let evidence = match check {
+        Check::AlreadyMerged {} => format!(
+            "merges cleanly onto {} and changes no file there",
+            compared_with(report, number)
+        ),
         Check::FixesClosed { issues } => {
             let all: Vec<String> = issues
                 .iter()

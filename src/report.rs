@@ -693,6 +693,7 @@ impl Report {
                 .filter(|conflict| !stacked.contains(&conflict.pair))
                 .cloned()
                 .collect(),
+            adds_nothing: gathered.conflicts.adds_nothing.clone(),
         };
         let works: Vec<Work> = gathered
             .facts
@@ -725,6 +726,7 @@ impl Report {
             changes: &changes,
             issues: &issues,
             repeats: inputs.repeats,
+            already_merged: &conflicts.adds_nothing,
         };
         let mut issue_topics: HashMap<u64, Vec<String>> = HashMap::new();
         let mut topics_of_issue = |number: u64| -> Vec<String> {

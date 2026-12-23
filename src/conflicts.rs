@@ -46,6 +46,12 @@ pub struct Conflicts {
     /// Pairs of changes that each merge cleanly onto the revision but
     /// conflict with each other, ordered by pair.
     pub pairs: Vec<Conflict>,
+    /// Changes that merge cleanly onto the revision and change nothing
+    /// there: every line each changes is already on it, because the same
+    /// change landed under another number or was cherry-picked. Such a
+    /// change is in no pair.
+    #[serde(default)]
+    pub adds_nothing: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,7 +287,24 @@ pub fn find_counting(
         .filter(|n| !clean(&changed, n))
         .collect();
     with_rev.sort_unstable();
-    Ok((Conflicts { with_rev, pairs }, done))
+    let mut adds_nothing: Vec<u64> = facts
+        .iter()
+        .map(|f| f.number)
+        .filter(|n| {
+            changed[n]
+                .as_ref()
+                .is_some_and(|onto| onto.files.is_empty())
+        })
+        .collect();
+    adds_nothing.sort_unstable();
+    Ok((
+        Conflicts {
+            with_rev,
+            pairs,
+            adds_nothing,
+        },
+        done,
+    ))
 }
 
 /// The pairs of `changes` in which a merge may find a conflict: those with
@@ -934,6 +957,7 @@ mod tests {
                         files: vec!["b.txt".to_string()]
                     },
                 ],
+                adds_nothing: vec![],
             }
         );
         // A change isn't merged with the one it is stacked on.
@@ -941,6 +965,53 @@ mod tests {
         let mut merged: Vec<(u64, u64)> = pairs.keys().copied().collect();
         merged.sort_unstable();
         assert_eq!(merged, [(2, 3), (2, 4), (3, 4), (5, 6)]);
+        let again = find(&work, &mut store, "o/n", &main, &all(&facts)).unwrap();
+        assert_eq!(again, found);
+    }
+
+    #[test]
+    fn a_change_whose_lines_are_already_on_the_revision_adds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("source");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        write(&root, "a.txt", &lines(&[]));
+        let base = commit(&root, "base");
+        let branch = |name: &str, path: &str, edit: &[(usize, &str)]| {
+            git(&root, &["checkout", "-q", "-B", name, &base]);
+            write(&root, path, &lines(edit));
+            commit(&root, name)
+        };
+        // #1's change then lands on main under another commit, as a squash
+        // merge of a copy does; #2 changes another line, and stays open
+        // work; #3 changes #1's line differently, so it conflicts.
+        let one = branch("one", "a.txt", &[(2, " one")]);
+        let two = branch("two", "a.txt", &[(6, " two")]);
+        let three = branch("three", "a.txt", &[(2, " three")]);
+        git(&root, &["checkout", "-q", "main"]);
+        write(&root, "a.txt", &lines(&[(2, " one")]));
+        let main = commit(&root, "landed (#9)");
+
+        let work = WorkClone::open(&dir.path().join("work.git"), &root).unwrap();
+        let facts: Vec<Facts> = [(1, &one), (2, &two), (3, &three)]
+            .iter()
+            .map(|(n, head)| work.facts(*n, head, &main).unwrap().unwrap())
+            .collect();
+        let mut store = Store::in_memory().unwrap();
+        let found = find(&work, &mut store, "o/n", &main, &all(&facts)).unwrap();
+        assert_eq!(
+            found,
+            Conflicts {
+                with_rev: vec![3],
+                pairs: vec![],
+                adds_nothing: vec![1],
+            }
+        );
+        // The merge is cached as clean, with nothing changed.
+        let merges = store.merges("o/n").unwrap();
+        assert_eq!(merges[&1].2, Some(Footprint::default()));
+        assert_eq!(merges[&2].2.as_ref().unwrap().files, ["a.txt"]);
+        assert_eq!(merges[&3].2, None);
         let again = find(&work, &mut store, "o/n", &main, &all(&facts)).unwrap();
         assert_eq!(again, found);
     }
@@ -1159,6 +1230,7 @@ mod tests {
                         files: a.clone()
                     },
                 ],
+                adds_nothing: vec![],
             }
         );
         let of_two: Vec<u64> = found.of(2).map(|(other, _)| other).collect();

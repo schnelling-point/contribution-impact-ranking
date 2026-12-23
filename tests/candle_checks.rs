@@ -93,6 +93,9 @@ fn each_check_fires_on_the_fixtures_that_break_it_and_no_others() {
     }
     // Each list below was checked by hand, one pull request at a time.
     let expected: BTreeMap<&str, Vec<u64>> = [
+        // The fixture's merges onto the revision record no pull request
+        // that merges cleanly and changes nothing there.
+        ("already-merged", vec![]),
         // All three say they close #3582, which was closed on 2026-07-30.
         ("fixes-closed", vec![3610, 3624, 3646]),
         // The later pull request of each duplicate pair: #3576 updates the
@@ -340,6 +343,7 @@ fn every_format_shows_the_checks_with_their_evidence() {
     // The overview counts them.
     assert!(html.contains(
         "<li><a href=\"#checks\">44 principle checks broken</a> by 27 pull requests: \
+         <a href=\"#check-already-merged\">already merged</a> 0, \
          <a href=\"#check-fixes-closed\">fixes a closed issue</a> 3, "
     ));
 
@@ -353,9 +357,9 @@ fn every_format_shows_the_checks_with_their_evidence() {
          covers 400\n"
     ));
     assert!(text.contains(
-        "checks: fixes a closed issue 3, duplicates an open pull request 12, adds an end point \
-         and edits others 6, copies existing code 6, too large for one review 17; 27 pull requests \
-         break one or more\n"
+        "checks: already merged 0, fixes a closed issue 3, duplicates an open pull request 12, \
+         adds an end point and edits others 6, copies existing code 6, too large for one review \
+         17; 27 pull requests break one or more\n"
     ));
 
     let csv = report::csv(&report);
