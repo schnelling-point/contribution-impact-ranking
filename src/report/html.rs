@@ -15,10 +15,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use super::text::{
-    describe_also, describe_claims, describe_classes, describe_closed, describe_duplicate,
-    describe_edits, describe_first, describe_fix, describe_fixes, describe_hours, describe_radius,
-    describe_reasons, describe_shared, describe_stack, describe_too_large, describe_topics,
-    describe_waiting, review_time, why_duplicate,
+    compared_with, describe_also, describe_claims, describe_classes, describe_closed,
+    describe_duplicate, describe_edits, describe_first, describe_fix, describe_fixes,
+    describe_hours, describe_radius, describe_reasons, describe_shared, describe_stack,
+    describe_too_large, describe_topics, describe_waiting, review_time, why_duplicate,
 };
 use super::{BumpReport, BumpedDependency, ChangeReport, IssueReport, Report, numbered};
 use crate::checks::{self, Check};
@@ -446,7 +446,7 @@ const ASK: usize = 3;
 /// The checks that suggest asking an author to split a pull request, and
 /// those that suggest it may be closed.
 const SPLIT: &[&str] = &["too-large", "edits-others"];
-const CLOSE: &[&str] = &["duplicates", "fixes-closed"];
+const CLOSE: &[&str] = &["already-merged", "duplicates", "fixes-closed"];
 
 /// The overview's lists of whom to ask to split their work, and what may
 /// close, each with its first few in review order.
@@ -487,9 +487,11 @@ fn todo(out: &mut String, report: &Report) {
     let close = breaking(report, CLOSE);
     let _ = writeln!(
         out,
-        "<div class=\"box\">\n<h3>May close {}</h3>\n<p class=\"hint\">The same work as an \
-         earlier open one, or a fix for a closed issue.</p>",
-        tally(report, &close)
+        "<div class=\"box\">\n<h3>May close {}</h3>\n<p class=\"hint\">Already on \
+         <code>{}</code>, the same work as an earlier open one, or a fix for a closed \
+         issue.</p>",
+        tally(report, &close),
+        esc(&report.rev)
     );
     todo_list(out, report, &close, ASK, |change| {
         let mut why = vec![format!(
@@ -499,6 +501,12 @@ fn todo(out: &mut String, report: &Report) {
         )];
         for check in &change.checks {
             match check {
+                Check::AlreadyMerged {} => {
+                    why.push(format!(
+                        "merges cleanly onto {} and changes nothing there",
+                        change.compared_with(&report.rev)
+                    ));
+                }
                 Check::Duplicates { earlier } => {
                     why.push(format!(
                         "same work as {}, opened earlier",
@@ -521,7 +529,8 @@ fn todo(out: &mut String, report: &Report) {
     });
     let _ = writeln!(
         out,
-        "<p class=\"more\">All, with the evidence: <a href=\"#check-duplicates\">duplicates</a>, \
+        "<p class=\"more\">All, with the evidence: <a href=\"#check-already-merged\">already \
+         merged</a>, <a href=\"#check-duplicates\">duplicates</a>, \
          <a href=\"#check-fixes-closed\">fixes a closed issue</a></p>\n</div>"
     );
     wanted(out, report);
@@ -1971,6 +1980,12 @@ fn built_html(out: &mut String, report: &Report, picked: &BuiltPlan) {
 /// What check `name` asks of a pull request, and why.
 fn principle(report: &Report, name: &str) -> String {
     match name {
+        "already-merged" => {
+            "Merged onto the revision, or onto the branch it merges into, it changes nothing \
+             there: every line it changes is already on it, because the same change landed \
+             under another pull request or was cherry-picked. It only needs closing, with a \
+             pointer to what landed it."
+        }
         "fixes-closed" => {
             "An issue it says it fixes is already closed: the pull request may no longer be \
              needed, or it should name the issue it actually fixes."
@@ -2054,6 +2069,10 @@ fn principles(out: &mut String, report: &Report) {
 /// A check's evidence, with its pull requests and issues linked.
 fn check_evidence(report: &Report, number: u64, check: &Check) -> String {
     match check {
+        Check::AlreadyMerged {} => format!(
+            "merges cleanly onto <code>{}</code> and changes no file there",
+            esc(compared_with(report, number))
+        ),
         Check::FixesClosed { issues } => {
             let all: Vec<String> = issues
                 .iter()

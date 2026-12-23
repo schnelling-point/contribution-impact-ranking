@@ -438,6 +438,7 @@ pub fn gather(
             (Ok((part, merged)), _) => {
                 gathered.conflicts.with_rev.extend(part.with_rev);
                 gathered.conflicts.pairs.extend(part.pairs);
+                gathered.conflicts.adds_nothing.extend(part.adds_nothing);
                 gathered.work.merged.changes += merged.changes;
                 gathered.work.merged.pairs += merged.pairs;
                 gathered.work.merged.share_a_file += merged.share_a_file;
@@ -454,6 +455,7 @@ pub fn gather(
     }
     gathered.conflicts.with_rev.sort_unstable();
     gathered.conflicts.pairs.sort_by_key(|c| c.pair);
+    gathered.conflicts.adds_nothing.sort_unstable();
     Ok(gathered)
 }
 
