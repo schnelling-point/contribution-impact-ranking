@@ -3521,8 +3521,8 @@ fn help(out: &mut String, report: &Report) {
          lane from the top.</li>\n\
          <li><b>Places.</b> A <a class=\"term\" href=\"#term-score\">score</a> orders each lane: \
          votes, conflicts it settles and copies it removes, over review time.{first}</li>\n\
-         <li><b>Rows.</b> Each says why it is there. Open one for the details; sort by a \
-         column's heading.</li>\n\
+         <li><b>Rows.</b> From the Gists level, each says why it is there. Open one for the \
+         details; sort by a column's heading.</li>\n\
          <li><b>Zoom.</b> Pinch, Ctrl + scroll, or the - and = keys zoom every list through \
          three levels: a line per item, a sentence, and the facts. The Zoom box in the bar \
          does the same.</li>\n{lines}\
@@ -3836,7 +3836,8 @@ tr.detail .z-facts { padding: 4px 0 14px; }
 tr.chosen + tr.detail td { background: var(--chosen); }
 /* The zoom (see the script). While a rung morphs, its block holds the lower text as an invisible
    placeholder, a spacer that grows to the upper text's extra height, and one flying span per word. */
-main { touch-action: pan-x pan-y; overflow-anchor: none; }
+main { overflow-anchor: none; }
+table.rows, table.issues, table.fixes, .todo-list { touch-action: pan-x pan-y; }
 .z-morph { position: relative; }
 .z-ph { visibility: hidden; }
 .z-space { display: block; height: 0; }

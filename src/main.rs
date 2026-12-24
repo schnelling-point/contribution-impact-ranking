@@ -664,27 +664,12 @@ fn write_ladders(
         return Ok(ExitCode::SUCCESS);
     }
     let work_dir = db.with_extension("ladders").join(summaries::PROMPT_VERSION);
-    let generator = if options.dry_run {
-        None
+    let found;
+    let generator: &dyn summaries::Generator = if options.dry_run {
+        &summaries::Dry
     } else {
-        Some(summaries::Runner::find(
-            runner,
-            model,
-            concurrency,
-            work_dir,
-            options.force,
-        )?)
-    };
-    let dry = summaries::Runner {
-        bin: PathBuf::new(),
-        model: String::new(),
-        concurrency: 1,
-        work_dir: PathBuf::new(),
-        reask: false,
-    };
-    let generator: &dyn summaries::Generator = match &generator {
-        Some(runner) => runner,
-        None => &dry,
+        found = summaries::Runner::find(runner, model, concurrency, work_dir, options.force)?;
+        &found
     };
     let outcome = summaries::run(
         &items,
@@ -716,13 +701,15 @@ fn build_report(
     db: Option<PathBuf>,
     numbers: &[u64],
     proposing: Option<&ProposedBranch>,
-    ladders: Option<PathBuf>,
+    ladders: Option<&Path>,
 ) -> Result<BuiltReport> {
     let config = Config::load(target)?;
-    let ladders =
-        summaries::Ladders::load(&ladders.unwrap_or_else(|| {
-            PathBuf::from(format!("ladders/{}.jsonl", config.repository.slug()))
-        }))?;
+    // Only the page needs the written rungs; the other commands pass None
+    // and read no file.
+    let ladders = match ladders {
+        Some(path) => summaries::Ladders::load(path)?,
+        None => summaries::Ladders::default(),
+    };
     let Repository { owner, name, .. } = &config.repository;
     let repo = format!("{owner}/{name}");
     let db = db.unwrap_or_else(|| default_db(&config.repository));
@@ -1150,6 +1137,19 @@ fn write_report(
     let picked = (built.iter())
         .map(|path| fork::BuiltPlan::read(path))
         .collect::<Result<Vec<_>>>()?;
+    let ladders = match ladders {
+        Some(path) => path,
+        None => PathBuf::from(format!(
+            "ladders/{}.jsonl",
+            Config::load(target)?.repository.slug()
+        )),
+    };
+    if !ladders.exists() {
+        eprintln!(
+            "warning: {} does not exist; the page shows titles, not written lines (see `ladders`)",
+            ladders.display()
+        );
+    }
     let BuiltReport {
         mut report,
         items,
@@ -1157,7 +1157,7 @@ fn write_report(
         work,
         heads,
         ..
-    } = build_report(target, repo_path, rev, db, &[], None, ladders)?;
+    } = build_report(target, repo_path, rev, db, &[], None, Some(&ladders))?;
     let warned = report.warnings.len();
     together::put_in(&mut report, &work, &heads);
     together::put_built(&mut report, picked);

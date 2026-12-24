@@ -1717,6 +1717,9 @@
   const Z_MIN = 1, Z_MAX = 3;
   const LEVELS = [[1, 'Lines', 'One line per item (-)'], [2, 'Gists', 'A sentence per item'], [3, 'Facts', 'Every item open (=)']];
   const ZOOMED = ['overview', 'review', 'issues', 'unclaimed'];
+  // The lists that take the gesture. Elsewhere, Ctrl + wheel and a pinch
+  // still magnify the page as the browser does.
+  const LISTS = 'table.rows, table.issues, table.fixes, .todo-list';
   const motionless = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : null;
   const still = () => !!(motionless && motionless.matches);
   const main = document.querySelector('main');
@@ -2009,7 +2012,7 @@
     zoomer.value = String(level());
   }
   main.addEventListener('wheel', (e) => {
-    if (!e.ctrlKey || !ZOOMED.includes(state.tab)) return;
+    if (!e.ctrlKey || !ZOOMED.includes(state.tab) || !e.target.closest(LISTS)) return;
     e.preventDefault();
     const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
     zoomTo(state.z - dy / 100, e.clientX, e.clientY);
@@ -2017,7 +2020,7 @@
   let pinch = null;
   const spread = (ts) => Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY);
   main.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 2 && ZOOMED.includes(state.tab)) {
+    if (e.touches.length === 2 && ZOOMED.includes(state.tab) && e.target.closest(LISTS)) {
       pinch = { spread: spread(e.touches), z: state.z };
       anchor((e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2);
     }

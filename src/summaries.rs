@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 use crate::model::{Item, ItemKind, ItemState};
 
 /// Changes when the instructions change, so that every item is asked again.
-pub const PROMPT_VERSION: &str = "ladder-v4";
+pub const PROMPT_VERSION: &str = "ladder-v5";
 
 /// Bands. A rung outside its band is asked for again; the bands are wider
 /// than what the model is asked for, so that a text a few words over is
@@ -198,7 +198,8 @@ pub fn system(about: Option<&str>) -> String {
          address the reader, do not say what the description lacks, do not name people or \
          accounts, and do not remark on how the description was written. Use the item's own \
          terms: functions, models, backends, hardware, numbers. Plain prose: no Markdown, no \
-         lists, no quotation marks around code. Return JSON with two fields. line: a headline of \
+         lists, no quotation marks around code. ASCII only: x for a times sign, - for a dash, us \
+         for microseconds, ^2 for squared, and plain quotes. Return JSON with two fields. line: a headline of \
          at most 10 words and about 60 characters that stands in for the title in a list, so \
          write every line in the same shape: for a pull request, or an issue that asks for \
          something, an imperative verb first (Add, Fix, Use, Allow) and then the thing; for an \
@@ -246,6 +247,19 @@ pub trait Generator {
     /// attempted; a key that is missing was not asked (the run stopped).
     fn generate(&self, system: &str, schema: &Value, questions: &[Question])
     -> Result<Vec<Answer>>;
+}
+
+/// A generator for a dry run, which asks nothing.
+pub struct Dry;
+
+impl Generator for Dry {
+    fn model(&self) -> &str {
+        "none"
+    }
+
+    fn generate(&self, _: &str, _: &Value, _: &[Question]) -> Result<Vec<Answer>> {
+        Ok(Vec::new())
+    }
 }
 
 /// The `llm-labeling` runner: questions in as JSONL, verdicts out, over
@@ -601,6 +615,22 @@ pub fn run(
     let now = jiff::Timestamp::now().to_string();
     for (k, (value, check)) in best {
         let item = by_key[&k];
+        let line = value["line"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let gist = value["gist"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        // An empty rung is never recorded: the page would show nothing
+        // where it shows the title without a record.
+        if line.is_empty() || gist.is_empty() {
+            failed.insert(k, "the answer has an empty line or gist".to_string());
+            continue;
+        }
         let note = (!check.problems.is_empty()).then(|| check.problems.join("; "));
         outcome.noted += note.is_some() as usize;
         outcome.written += 1;
@@ -614,29 +644,23 @@ pub fn run(
                 prompt: PROMPT_VERSION.to_string(),
                 model: generator.model().to_string(),
                 generated_at: now.clone(),
-                line: value["line"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string(),
-                gist: value["gist"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string(),
+                line,
+                gist,
                 coverage: check.coverage,
                 note,
             },
         );
     }
+    // Every item asked about that has no current record afterwards failed,
+    // whether its answer was bad, empty or never came: a stale record left
+    // in place counts, since the page would show an old line otherwise.
     for q in &questions {
-        if !ladders.records.contains_key(&by_key[&q.key].number) || failed.contains_key(&q.key) {
+        let item = by_key[&q.key];
+        if ladders.current(item).is_none() {
             let why = failed
                 .remove(&q.key)
                 .unwrap_or_else(|| "not answered".to_string());
-            if ladders.current(by_key[&q.key]).is_none() {
-                outcome.failed.push((by_key[&q.key].number, why));
-            }
+            outcome.failed.push((item.number, why));
         }
     }
     writeln!(

@@ -23,7 +23,8 @@ pub struct Alignment {
     pub anchors: Vec<(usize, usize)>,
     /// The share of the shorter text's content words that have an anchor,
     /// in [0, 1]. When the shorter text has no content words, the share of
-    /// all its words; 1.0 for an empty text.
+    /// its words that are more than punctuation; 1.0 for a text with
+    /// nothing to anchor.
     pub coverage: f64,
     /// How many words each text has.
     pub short_words: usize,
@@ -88,10 +89,15 @@ pub fn align_words(short: &[Word], long: &[Word]) -> Alignment {
 
     let coverage = if !content_short.is_empty() {
         matched as f64 / content_short.len() as f64
-    } else if !short.is_empty() {
-        anchors.len() as f64 / short.len() as f64
     } else {
-        1.0
+        // A text of function words alone: the share of its words that
+        // could anchor, which leaves out words that are only punctuation.
+        let able = short.iter().filter(|w| !w.norm.is_empty()).count();
+        if able == 0 {
+            1.0
+        } else {
+            anchors.len() as f64 / able as f64
+        }
     };
     Alignment {
         anchors,
@@ -236,6 +242,14 @@ mod tests {
         );
         assert_eq!(a.anchors, [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5)]);
         assert_eq!(a.coverage, 1.0);
+        // A dash alone is a word that can't anchor, and doesn't count.
+        let a = align(
+            "to be - or not to be",
+            "to be - or not to be, that is the question",
+        );
+        assert_eq!(a.anchors.len(), 6);
+        assert_eq!(a.coverage, 1.0);
+        assert_eq!(align("- -", "- - -").coverage, 1.0);
     }
 
     #[test]

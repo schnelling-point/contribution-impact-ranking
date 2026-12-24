@@ -377,9 +377,22 @@ impl Rungs {
     }
 }
 
-/// The rungs an item has, if its record is current.
-fn rungs_of(ladders: &Ladders, item: &Item) -> Option<Rungs> {
-    ladders.current(item).map(Rungs::of)
+/// The current record of each item that has one, found once per build:
+/// deciding whether a record is current hashes the item's text.
+fn current_records<'a>(ladders: &'a Ladders, items: &[Item]) -> HashMap<u64, &'a Record> {
+    items
+        .iter()
+        .filter_map(|item| ladders.current(item).map(|record| (item.number, record)))
+        .collect()
+}
+
+/// The rungs an item has, if its record is current and its line says
+/// something.
+fn rungs_of(current: &HashMap<u64, &Record>, number: u64) -> Option<Rungs> {
+    current
+        .get(&number)
+        .filter(|record| !record.line.trim().is_empty())
+        .map(|record| Rungs::of(record))
 }
 
 /// Who wrote the rungs: for the help and the JSON, so a reader can weigh
@@ -397,26 +410,23 @@ pub struct Written {
 }
 
 /// Who wrote the rungs of the open items, if any has them.
-fn written(ladders: &Ladders, items: &[Item]) -> Option<Written> {
+fn written(current: &HashMap<u64, &Record>, items: &[Item]) -> Option<Written> {
     let open: Vec<&Item> = items
         .iter()
         .filter(|i| i.state == ItemState::Open)
         .collect();
-    let models: BTreeSet<&str> = open
+    let records: Vec<&Record> = open
         .iter()
-        .filter_map(|item| ladders.current(item))
-        .map(|record| record.model.as_str())
+        .filter_map(|item| current.get(&item.number).copied())
         .collect();
-    if models.is_empty() {
+    if records.is_empty() {
         return None;
     }
+    let models: BTreeSet<&str> = records.iter().map(|r| r.model.as_str()).collect();
     Some(Written {
         models: models.into_iter().map(String::from).collect(),
         prompt: summaries::PROMPT_VERSION.to_string(),
-        items: open
-            .iter()
-            .filter(|item| ladders.current(item).is_some())
-            .count(),
+        items: records.len(),
         open: open.len(),
     })
 }
@@ -706,6 +716,7 @@ impl Report {
             gathered,
             ..
         } = *inputs;
+        let current_rungs = current_records(inputs.ladders, inputs.items);
         // Every open change, and every reported one, is scored and placed
         // in its lane, so a reported change's place doesn't depend on which
         // other changes are reported.
@@ -943,7 +954,7 @@ impl Report {
             reports.push(ChangeReport {
                 number: item.number,
                 title: item.title.clone(),
-                rungs: rungs_of(inputs.ladders, item),
+                rungs: rungs_of(&current_rungs, item.number),
                 url: item.url.clone(),
                 author: item.author.clone(),
                 draft,
@@ -1080,7 +1091,7 @@ impl Report {
                 IssueReport {
                     number,
                     title: issue.title.clone(),
-                    rungs: rungs_of(inputs.ladders, issue),
+                    rungs: rungs_of(&current_rungs, issue.number),
                     url: issue.url.clone(),
                     votes: issue.thumbs_up,
                     topics: topics_of_issue(number),
@@ -1154,7 +1165,7 @@ impl Report {
                 UnclaimedIssue {
                     number: issue.number,
                     title: issue.title.clone(),
-                    rungs: rungs_of(inputs.ladders, issue),
+                    rungs: rungs_of(&current_rungs, issue.number),
                     url: issue.url.clone(),
                     author: issue.author.clone(),
                     votes: issue.thumbs_up,
@@ -1190,7 +1201,7 @@ impl Report {
             rev: inputs.rev.to_string(),
             commit: inputs.commit.to_string(),
             synced_at: inputs.synced_at,
-            written: written(inputs.ladders, inputs.items),
+            written: written(&current_rungs, inputs.items),
             endpoints: classifier
                 .counts()
                 .into_iter()

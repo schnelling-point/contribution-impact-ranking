@@ -55,7 +55,7 @@ use the item's own terms, and how far that held is measured and stored.
 The wording matters: a gist asked to "carry what the line could not"
 anchored the line at 0.22; asked to grow out of the line, at 1.00. Over
 the 1,105 open items of the Candle snapshot (2026-12-24, prompt
-`ladder-v4`) the line's content words appear in order in the gist at a
+`ladder-v5`) the line's content words appear in order in the gist at a
 median of 1.00 (956 of the gists open with the line verbatim), and the
 title's in the line at a median of 0.57, since the line rewrites the
 title into one shape. The aligner does no stemming, so "Add" in a
