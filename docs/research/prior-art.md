@@ -318,3 +318,35 @@ Votes alone don't solve the problem:
 replacement for it. Once the work graph links issues to the PRs that fix them,
 votes can flow through those links, with decay for age. VS Code uses votes the
 right way: as a gate on which requests get attention.
+
+## Semantic zoom
+
+Added 2026-12-24, for [semantic-zoom.md](../semantic-zoom.md).
+
+- **StretchText** (Nelson, 1967) and **Pad++** (Bederson, 1994): text that
+  expands in place under a throttle, and objects that show a title, then a
+  summary, then the whole as they grow. The idea.
+- **Telescopic text** (`jackyzha0/telescopic-text`, TypeScript, MIT):
+  nested hand-written expansions opened by click. No morph, no generation.
+- **The Someday journal demo** (Hasic, 2025-09): a timeline pinched like a
+  photo, each level morphing into the next with shared words as anchors.
+  The interaction to copy; the anchors work because each level's words
+  appear in order in the next.
+- **Semantic zoom patents** (Microsoft, 2011 onward): a swap threshold
+  where the representation changes and a snap threshold where the view
+  settles. The same shape as integer rest levels with a spring.
+- **Deletion-based sentence compression** (Filippova and Altun, 2013;
+  Google's 250k-pair corpus): a shorter text made from a longer one by
+  deleting words, learned as token keep-or-drop. The shape of the gist, and
+  the training data for a small local model later.
+- **Length ladders** (LCFO: summaries at 20, 10 and 5 percent of a
+  document) and **LLM extractive summaries** (LaMSUM, by voting over
+  sentence picks): neither enforces nesting between levels. We get it by
+  construction and check it.
+- **Rust crates**: `similar` (word-level Myers diff) covers the alignment,
+  which is also forty lines by hand; `scirs2-text` and `aprender-core`
+  rank sentences by TextRank, which a model makes unnecessary; `shimr`
+  morphs text for terminal UIs. None does summary ladders or
+  word-anchored morphs. On the web, Motion's `layoutId` and the text-morph
+  components built on it morph letters between short words on a state
+  change; none tracks a continuous gesture or aligns sentences.

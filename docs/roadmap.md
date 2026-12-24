@@ -192,12 +192,24 @@ webhook endpoint; in Rust that would be an `axum` service. GitHub renders
 Mermaid diagrams in comments, so the comment could show a pull request's
 own stack and overlaps as a small graph.
 
+## Semantic zoom
+
+The page's lists would be pinched like a photo: a lane is a column of
+one-line headlines zoomed out, and each line grows into a sentence and
+the row's facts as the reader zooms in, with the words the levels share
+staying in place. Each item carries a ladder of stored texts, line, gist
+and facts; the line and gist are the first [LLM use](#llm-use), made once
+and committed beside the history, and the page works without them. The
+alignment and the checking are a library crate, `crates/semantic-zoom`, that other
+projects can use. The design is in [semantic-zoom.md](semantic-zoom.md).
+
 ## LLM use
 
 An LLM would be optional, and used last:
 
-- only where rules can't decide: ambiguous types, performance claims
-  written as prose, one-paragraph cluster summaries;
+- only where rules can't decide: the line and gist rungs of the
+  [semantic zoom](#semantic-zoom) ladder, ambiguous types, performance
+  claims written as prose, one-paragraph cluster summaries;
 - called over HTTP from Rust, with the provider chosen later;
 - results cached by item and head SHA, so a pull request is processed
   again only when it changes;
