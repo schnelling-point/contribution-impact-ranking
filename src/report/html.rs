@@ -594,6 +594,7 @@ fn wanted(out: &mut String, report: &Report) {
             why.push(format!("mentioned by {}", numbered(&issue.mentioned_by)));
         }
         let why = esc(&why.join(" \u{b7} "));
+        let text = headline("issue", issue.number, &issue.title, issue.rungs.as_ref());
         let _ = writeln!(
             out,
             "<li{}{hidden}><a class=\"title\" href=\"#issue-{}\">#{} {}</a>\
@@ -601,7 +602,7 @@ fn wanted(out: &mut String, report: &Report) {
             topics_attr(issue.topics.iter().map(String::as_str)),
             issue.number,
             issue.number,
-            esc(&issue.title),
+            text,
         );
     }
     let empty = if report.unclaimed.is_empty() {
@@ -668,6 +669,7 @@ fn todo_list(
             ""
         };
         let why = esc(&why(change));
+        let text = headline("pr", change.number, &change.title, change.rungs.as_ref());
         let _ = writeln!(
             out,
             "<li{}{hidden}><a class=\"title\" href=\"#pr-{}\">#{} {}</a>{draft}\
@@ -675,7 +677,7 @@ fn todo_list(
             change_topics(report, &[change.number]),
             change.number,
             change.number,
-            esc(&change.title),
+            text,
         );
     }
     let empty = if numbers.is_empty() { "" } else { " hidden" };
@@ -941,6 +943,24 @@ fn rows(report: &Report) -> Rows<'_> {
 
 /// What the end points are called: the target's one kind (`areas`), or
 /// `end points` when it has several.
+/// What a list or table shows for an item: its written line when it has
+/// one, else its title, in a span the zoom finds by its kind and number
+/// (`data-pr` or `data-issue`), with the title as written as the tooltip
+/// when the line differs from it. Escaped markup.
+fn headline(kind: &str, number: u64, title: &str, rungs: Option<&super::Rungs>) -> String {
+    match rungs {
+        Some(r) if r.line != title => format!(
+            "<span class=\"rung\" data-{kind}=\"{number}\" title=\"{}\">{}</span>",
+            esc(title),
+            esc(&r.line)
+        ),
+        _ => format!(
+            "<span class=\"rung\" data-{kind}=\"{number}\">{}</span>",
+            esc(title)
+        ),
+    }
+}
+
 fn endpoint_noun(report: &Report) -> &str {
     match report.endpoints.keys().collect::<Vec<_>>().as_slice() {
         [one] => one.as_str(),
@@ -2237,12 +2257,13 @@ fn issues(out: &mut String, report: &Report) {
             // Each issue is tagged with its own topics, so under a topic
             // filter a problem shows, and counts, only its issues of that
             // topic.
+            let text = headline("issue", issue.number, &issue.title, issue.rungs.as_ref());
             let _ = writeln!(
                 out,
                 "<p id=\"issue-{0}\"{3}><a href=\"{1}\">#{0}</a> {2} <small>{votes}</small></p>",
                 issue.number,
                 esc(&issue.url),
-                esc(&issue.title),
+                text,
                 tags("data-issue-topics", report.issue_topics(issue))
             );
         }
@@ -2465,6 +2486,7 @@ fn unclaimed(out: &mut String, report: &Report) {
         } else {
             " <span class=\"tag\">may close</span>"
         };
+        let text = headline("issue", issue.number, &issue.title, issue.rungs.as_ref());
         let _ = writeln!(
             out,
             "<tr id=\"issue-{0}\"{1}{close} data-order=\"{i}\" data-votes=\"{2}\" \
@@ -2478,7 +2500,7 @@ fn unclaimed(out: &mut String, report: &Report) {
             issue.votes,
             issue.comments,
             esc(&issue.url),
-            esc(&issue.title),
+            text,
             notes.join(" &middot; "),
             issue.quiet_days,
         );
@@ -3477,6 +3499,19 @@ fn help(out: &mut String, report: &Report) {
         Some(least) => format!(" {} come first.", capitalized(&least.and_worse())),
         None => String::new(),
     };
+    let lines = match &report.written {
+        Some(w) => format!(
+            "<li><b>Lines.</b> {} of the {} open items are shown by a one-line headline that a \
+             model ({}) wrote from the item's own title and description, so that a column reads \
+             in one voice; hover for the title as written. The rest show their titles. These \
+             lines and the one-sentence gists behind them are the only text on this page a model \
+             wrote; everything else comes from rules.</li>\n",
+            w.items,
+            w.open,
+            esc(&w.models.join(", "))
+        ),
+        None => String::new(),
+    };
     let _ = writeln!(
         out,
         "<details id=\"help\" class=\"help\">\n<summary>How to read this page</summary>\n\
@@ -3488,6 +3523,9 @@ fn help(out: &mut String, report: &Report) {
          votes, conflicts it settles and copies it removes, over review time.{first}</li>\n\
          <li><b>Rows.</b> Each says why it is there. Open one for the details; sort by a \
          column's heading.</li>\n\
+         <li><b>Zoom.</b> Pinch, Ctrl + scroll, or the - and = keys zoom every list through \
+         three levels: a line per item, a sentence, and the facts. The Zoom box in the bar \
+         does the same.</li>\n{lines}\
          <li><b>Topics and the finder.</b> A topic narrows every tab. The finder goes to a pull \
          request by its number or words of its title.</li>\n\
          <li><b>Merge together.</b> For each lane, the most valuable set of its first pull \
@@ -3635,9 +3673,9 @@ details.more > summary::after { content: \"\"; border: 4px solid transparent; bo
 #controls { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
 #controls select, #controls input { font: inherit; font-size: 13px; height: 30px; padding: 0 8px; color: var(--fg);
   background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
-#controls select { max-width: 170px; }
+#controls select { max-width: 150px; }
 .finder { position: relative; }
-#find { width: 210px; }
+#find { width: 190px; }
 #found { position: absolute; top: 36px; right: 0; z-index: 30; width: min(460px, calc(100vw - 32px)); margin: 0; padding: 6px;
   list-style: none; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); }
@@ -3793,8 +3831,22 @@ td.pr .line .title { font-weight: 500; }
 td.pr .why { color: var(--muted); font-size: 12.5px; margin-top: 1px; }
 .tag { display: inline-block; padding: 0 6px; font-size: 11.5px; line-height: 17px; color: var(--muted);
   border: 1px solid var(--line); border-radius: 8px; }
-tr.detail td { padding: 4px 16px 14px 74px; background: var(--hover); border-top: none; }
+tr.detail td { padding: 0 16px 0 74px; background: var(--hover); border-top: none; }
+tr.detail .z-facts { padding: 4px 0 14px; }
 tr.chosen + tr.detail td { background: var(--chosen); }
+/* The zoom (see the script). While a rung morphs, its block holds the lower text as an invisible
+   placeholder, a spacer that grows to the upper text's extra height, and one flying span per word. */
+main { touch-action: pan-x pan-y; overflow-anchor: none; }
+.z-morph { position: relative; }
+.z-ph { visibility: hidden; }
+.z-space { display: block; height: 0; }
+.z-fly { position: absolute; left: 0; top: 0; white-space: nowrap; pointer-events: none; will-change: transform, opacity; }
+td.pr .line.z-wrap, .todo-list .title.z-wrap { white-space: normal; text-overflow: clip; }
+.z-grow { display: block; overflow: hidden; box-sizing: border-box; }
+.z-hidden { display: none !important; }
+small.z-titled, .as-written small { color: var(--muted); font-size: 12.5px; }
+.as-written { margin: 0 0 6px; }
+#zoom { flex: none; }
 dl.facts { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 6px 14px; margin: 4px 0 0; }
 dl.facts dt { color: var(--muted); font-size: 12.5px; padding-top: 1px; }
 dl.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }

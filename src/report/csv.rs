@@ -60,6 +60,8 @@ const COLUMNS: &[&str] = &[
     "claimed_hardware",
     "claimed_benchmark",
     "claimed_tests",
+    "line",
+    "gist",
 ];
 
 pub fn csv(report: &Report) -> String {
@@ -146,6 +148,16 @@ pub fn csv(report: &Report) -> String {
                     claimed(&|c| c.hardware.join(", ")),
                     claimed(&|c| flag(c.benchmark)),
                     claimed(&|c| flag(c.tests)),
+                    change
+                        .rungs
+                        .as_ref()
+                        .map(|r| r.line.clone())
+                        .unwrap_or_default(),
+                    change
+                        .rungs
+                        .as_ref()
+                        .map(|r| r.gist.clone())
+                        .unwrap_or_default(),
                 ],
             );
         }
@@ -201,6 +213,8 @@ pub fn unclaimed_csv(report: &Report) -> String {
             "quiet_days",
             "question",
             "may_close",
+            "line",
+            "gist",
         ]
         .iter()
         .map(|c| c.to_string()),
@@ -236,6 +250,16 @@ pub fn unclaimed_csv(report: &Report) -> String {
                 issue.quiet_days.to_string(),
                 if issue.question { "yes" } else { "no" }.to_string(),
                 issue.may_close.join(", "),
+                issue
+                    .rungs
+                    .as_ref()
+                    .map(|r| r.line.clone())
+                    .unwrap_or_default(),
+                issue
+                    .rungs
+                    .as_ref()
+                    .map(|r| r.gist.clone())
+                    .unwrap_or_default(),
             ],
         );
     }

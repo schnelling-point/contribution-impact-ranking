@@ -84,6 +84,7 @@ of each is slow; later runs are incremental.
 |---|---|
 | `check-config` | Validate a target's TOML against a revision of the clone |
 | `snapshot` | Create or update the local snapshot of open issues and pull requests |
+| `ladders` | Write each open item's line and gist, the written rungs of the page's zoom, through the `llm-labeling` runner into `ladders/<owner>-<name>.jsonl` |
 | `analyze` | Print types, reach, stacks and overlaps for pull requests in the snapshot |
 | `report` | Write the HTML page, CSV and JSON |
 | `related` | List the open work a branch or pull request relates to |
@@ -150,7 +151,10 @@ its report, commits the day's counts to `history/<owner>-<name>.csv`, and
 syncs the target's project board if it has one (using the `PROJECT_TOKEN`
 secret). If the repository variable `PAGES` is `true`, it publishes all the
 reports to GitHub Pages. For targets with a `[fork.sandbox]`, it also builds
-each lane's merge plan in a sandbox and shows the results on the page.
+each lane's merge plan in a sandbox and shows the results on the page. The
+page's lines and gists come from `ladders/<owner>-<name>.jsonl`, written by
+a local `ladders` run and committed; the workflow reads the file and
+generates nothing.
 
 ## Why
 

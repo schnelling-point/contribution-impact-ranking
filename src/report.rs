@@ -33,6 +33,7 @@ use crate::repeats::Repeats;
 use crate::repo::Facts;
 use crate::scores::{self, OwnLines, Risk, Scorer, Size, Votes};
 use crate::severity::Fixing;
+use crate::summaries::{self, Ladders, Record};
 use crate::topics::Topics;
 use crate::workgraph::{self, Duplicate, Overlap, Stack, Work};
 
@@ -52,6 +53,10 @@ pub struct Report {
     pub commit: String,
     /// When the snapshot was last updated.
     pub synced_at: Option<Timestamp>,
+    /// Who wrote the lines and gists the report carries, when any item
+    /// has them (see [`Rungs`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub written: Option<Written>,
     /// How many end points of each kind the commit has.
     pub endpoints: BTreeMap<String, usize>,
     /// The reported changes, newest first.
@@ -165,6 +170,9 @@ fn waits_for_nothing(waiting: &Waiting) -> bool {
 pub struct ChangeReport {
     pub number: u64,
     pub title: String,
+    /// Its written line and gist, when a current record exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rungs: Option<Rungs>,
     pub url: String,
     pub author: Option<String>,
     pub draft: bool,
@@ -350,10 +358,76 @@ pub struct Tally {
     pub unclaimed: usize,
 }
 
+/// An item's written rungs: the line that stands in for its title and the
+/// gist that extends it, written by a model from the item's own text (see
+/// `summaries`). Marked as a model's in [`Report::written`]. Absent when
+/// the item has no current record; the page then shows the title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Rungs {
+    pub line: String,
+    pub gist: String,
+}
+
+impl Rungs {
+    fn of(record: &Record) -> Rungs {
+        Rungs {
+            line: record.line.clone(),
+            gist: record.gist.clone(),
+        }
+    }
+}
+
+/// The rungs an item has, if its record is current.
+fn rungs_of(ladders: &Ladders, item: &Item) -> Option<Rungs> {
+    ladders.current(item).map(Rungs::of)
+}
+
+/// Who wrote the rungs: for the help and the JSON, so a reader can weigh
+/// a model's text against the rest, which rules produce.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Written {
+    /// The models, as the transport names them, each once.
+    pub models: Vec<String>,
+    /// The prompt version the records were written under.
+    pub prompt: String,
+    /// How many open items have rungs.
+    pub items: usize,
+    /// How many open items there are.
+    pub open: usize,
+}
+
+/// Who wrote the rungs of the open items, if any has them.
+fn written(ladders: &Ladders, items: &[Item]) -> Option<Written> {
+    let open: Vec<&Item> = items
+        .iter()
+        .filter(|i| i.state == ItemState::Open)
+        .collect();
+    let models: BTreeSet<&str> = open
+        .iter()
+        .filter_map(|item| ladders.current(item))
+        .map(|record| record.model.as_str())
+        .collect();
+    if models.is_empty() {
+        return None;
+    }
+    Some(Written {
+        models: models.into_iter().map(String::from).collect(),
+        prompt: summaries::PROMPT_VERSION.to_string(),
+        items: open
+            .iter()
+            .filter(|item| ladders.current(item).is_some())
+            .count(),
+        open: open.len(),
+    })
+}
+
 #[derive(Debug, Serialize)]
 pub struct IssueReport {
     pub number: u64,
     pub title: String,
+    /// Its written line and gist, when a current record exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rungs: Option<Rungs>,
     pub url: String,
     pub votes: u64,
     /// The topics its own rules give it. It is also shown under the topics
@@ -371,6 +445,9 @@ pub struct IssueReport {
 pub struct UnclaimedIssue {
     pub number: u64,
     pub title: String,
+    /// Its written line and gist, when a current record exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rungs: Option<Rungs>,
     pub url: String,
     pub author: Option<String>,
     /// Thumbs-up on the issue.
@@ -510,6 +587,8 @@ pub struct Inputs<'a> {
     pub repeats: &'a Repeats,
     /// The code graph at the revision.
     pub graph: &'a CodeGraph,
+    /// The written rungs of the items, by number (see `summaries`).
+    pub ladders: &'a Ladders,
 }
 
 /// Whether `item` is one of the changes to report.
@@ -864,6 +943,7 @@ impl Report {
             reports.push(ChangeReport {
                 number: item.number,
                 title: item.title.clone(),
+                rungs: rungs_of(inputs.ladders, item),
                 url: item.url.clone(),
                 author: item.author.clone(),
                 draft,
@@ -1000,6 +1080,7 @@ impl Report {
                 IssueReport {
                     number,
                     title: issue.title.clone(),
+                    rungs: rungs_of(inputs.ladders, issue),
                     url: issue.url.clone(),
                     votes: issue.thumbs_up,
                     topics: topics_of_issue(number),
@@ -1073,6 +1154,7 @@ impl Report {
                 UnclaimedIssue {
                     number: issue.number,
                     title: issue.title.clone(),
+                    rungs: rungs_of(inputs.ladders, issue),
                     url: issue.url.clone(),
                     author: issue.author.clone(),
                     votes: issue.thumbs_up,
@@ -1108,6 +1190,7 @@ impl Report {
             rev: inputs.rev.to_string(),
             commit: inputs.commit.to_string(),
             synced_at: inputs.synced_at,
+            written: written(inputs.ladders, inputs.items),
             endpoints: classifier
                 .counts()
                 .into_iter()

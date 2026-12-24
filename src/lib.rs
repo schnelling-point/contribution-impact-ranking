@@ -29,6 +29,7 @@ pub mod severity;
 pub mod site;
 pub mod snapshot;
 pub mod store;
+pub mod summaries;
 pub mod together;
 pub mod topics;
 pub mod views;

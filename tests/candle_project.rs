@@ -47,6 +47,7 @@ fn report() -> Report {
         ..Default::default()
     };
     Report::build(&Inputs {
+        ladders: &contribution_impact_ranking::summaries::Ladders::default(),
         repo: REPO,
         rev: "upstream/main",
         commit: &git.rev,

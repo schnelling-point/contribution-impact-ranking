@@ -20,7 +20,7 @@ use crate::model::{Item, ItemKind};
 use crate::order::Lane;
 #[cfg(test)]
 use crate::report::Tally;
-use crate::report::{ChangeReport, IssueReport, Report, TouchedEndPoints};
+use crate::report::{ChangeReport, IssueReport, Report, Rungs, TouchedEndPoints};
 use crate::scores::Tier;
 
 /// How many nodes the folded work graph shows: about one screen.
@@ -44,6 +44,10 @@ pub struct Views {
     pub issues: BTreeMap<u64, Issue>,
     /// How many open issues no open PR fixes.
     pub unclaimed: usize,
+    /// The written ladder of each issue on the page that has one, by
+    /// number: the issues with a fix and the unclaimed ones. The page's
+    /// tables carry only the line; the zoom reads the rest from here.
+    pub issue_ladders: BTreeMap<u64, Ladder>,
     /// How many PRs are in each lane, reported or not.
     pub lanes: BTreeMap<Lane, usize>,
     pub graph: Graph,
@@ -122,6 +126,10 @@ impl Views {
                 })
                 .collect(),
             unclaimed: report.unclaimed.len(),
+            issue_ladders: (report.issues.iter().map(|i| (i.number, &i.rungs)))
+                .chain(report.unclaimed.iter().map(|i| (i.number, &i.rungs)))
+                .filter_map(|(number, rungs)| Some((number, Ladder::of(rungs.as_ref()?))))
+                .collect(),
             lanes: lanes(report),
             graph: graph(report),
             overlaps: overlaps(report, items),
@@ -190,10 +198,37 @@ pub fn script_json(value: &impl Serialize) -> Result<String> {
     Ok(out)
 }
 
+/// An item's written rungs as the zoom needs them: the line, the gist,
+/// and the anchors between them, pairs of word indices (line, gist) of
+/// the words that stay in place when the one morphs into the other (see
+/// `semantic_zoom::align`). Words are runs of non-whitespace, as the
+/// script splits them too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Ladder {
+    pub line: String,
+    pub gist: String,
+    pub anchors: Vec<(usize, usize)>,
+}
+
+impl Ladder {
+    fn of(rungs: &Rungs) -> Ladder {
+        Ladder {
+            line: rungs.line.clone(),
+            gist: rungs.gist.clone(),
+            anchors: semantic_zoom::align(&rungs.line, &rungs.gist).anchors,
+        }
+    }
+}
+
 /// A PR as the views show it.
 #[derive(Debug, Serialize)]
 pub struct Pr {
     pub title: String,
+    /// Its written line and gist with their alignment, when it has them.
+    /// The page shows the line in place of the title and zooms between
+    /// the two.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ladder: Option<Ladder>,
     pub url: String,
     pub draft: bool,
     /// Why it waits, if it does: see [`ChangeReport::waiting`].
@@ -293,6 +328,7 @@ impl Pr {
     fn of(change: &ChangeReport, report: &Report, listed: &BTreeSet<&str>) -> Pr {
         Pr {
             title: change.title.clone(),
+            ladder: change.rungs.as_ref().map(Ladder::of),
             url: change.url.clone(),
             draft: change.draft,
             waiting: change.waiting.clone(),
@@ -1409,6 +1445,7 @@ mod tests {
     /// A change in the standard lane at `rank`, with `votes`.
     fn change(number: u64, rank: usize, votes: u64, tier: Tier) -> ChangeReport {
         ChangeReport {
+            rungs: None,
             number,
             title: format!("change {number}"),
             url: format!("https://github.com/o/r/pull/{number}"),
@@ -1487,6 +1524,7 @@ mod tests {
         }
         let lanes = BTreeMap::from([(Lane::Standard, changes.iter().map(|c| c.number).collect())]);
         Report {
+            written: None,
             repository: "o/r".into(),
             rev: "main".into(),
             commit: "0".repeat(40),
@@ -1914,6 +1952,7 @@ mod tests {
         let stacks = vec![stack(2, &[1]), stack(3, &[2])];
         let mut report = report(changes, stacks, Vec::new());
         report.issues = vec![crate::report::IssueReport {
+            rungs: None,
             number: 9,
             title: "issue 9".into(),
             url: String::new(),
@@ -1993,6 +2032,7 @@ mod tests {
                 .iter()
                 .map(|c| (c.number, Pr::of(c, &report, &BTreeSet::new())))
                 .collect(),
+            issue_ladders: BTreeMap::new(),
             issues: BTreeMap::new(),
             unclaimed: 0,
             lanes: BTreeMap::new(),

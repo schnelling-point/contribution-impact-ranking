@@ -55,6 +55,7 @@
     tree: new Set(), // tree nodes with every child shown
     code: new Set(), // reach map folds expanded
     chains: false, // whether the reach map shows how each end point is reached
+    z: 1, // the zoom: 1 lines, 2 gists, 3 facts; fractional during a gesture
   };
 
   // Building elements.
@@ -107,6 +108,10 @@
   const letter = (tier) => tier.charAt(0).toUpperCase();
   const capital = (word) => word.charAt(0).toUpperCase() + word.slice(1);
   const numbered = (ns) => ns.map((n) => '#' + n).join(', ');
+  // What stands for a pull request or an issue: its written line when it
+  // has one, else its title.
+  const headline = (d) => (d.ladder && d.ladder.line) || d.title;
+  const issueLine = (n, d) => (V.issue_ladders[n] && V.issue_ladders[n].line) || d.title;
   function short(text, max) {
     return text.length > max ? text.slice(0, max - 3) + '...' : text;
   }
@@ -253,6 +258,8 @@
     const params = new URLSearchParams(hash);
     const tab = params.get('tab') || 'overview';
     state.tab = TABS.includes(tab) ? tab : 'overview';
+    const z = Number(params.get('z'));
+    state.z = z >= Z_MIN && z <= Z_MAX ? Math.round(z) : Z_MIN;
     const topic = params.get('topic');
     setTopic(V.topics.some((t) => t.name === topic) ? topic : null, false);
     state.lane = LANES.includes(params.get('lane')) ? params.get('lane') : null;
@@ -287,6 +294,7 @@
     if (state.topic) parts.push('topic=' + encodeURIComponent(state.topic));
     if ((state.tab === 'review' || state.tab === 'together') && state.lane) parts.push('lane=' + state.lane);
     if (state.pr) parts.push('pr=' + state.pr);
+    if (level() !== Z_MIN) parts.push('z=' + level());
     if (state.tab !== 'overview' || parts.length) parts.unshift('tab=' + state.tab);
     const hash = parts.length ? '#' + parts.join('&') : location.pathname + location.search;
     history.replaceState(null, '', hash);
@@ -356,6 +364,12 @@
   }
 
   function render() {
+    rungList = null;
+    draw();
+    rungList = null;
+    applyZoom(state.z);
+  }
+  function draw() {
     for (const id of TABS) document.getElementById(id).hidden = id !== state.tab;
     const more = nav.querySelector('details.more');
     let inMore = null;
@@ -423,7 +437,7 @@
   // start with what is typed. The best matches come first: the number
   // itself, then titles with the words whole and together, then those in
   // the chosen topic, then the earliest in review order.
-  const TITLES = Object.fromEntries(NUMBERS.map((n) => [n, pr(n).title.toLowerCase()]));
+  const TITLES = Object.fromEntries(NUMBERS.map((n) => [n, (pr(n).title + ' ' + headline(pr(n))).toLowerCase()]));
   const LANE_ORDER = Object.fromEntries(LANES.map((l, i) => [l, i]));
   const escaped = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   function matches(text) {
@@ -466,7 +480,7 @@
       return h('li', {
         role: 'option', id: 'found-' + n, 'aria-selected': String(i === active),
         onmousedown: (e) => { e.preventDefault(); pick(n); },
-      }, badge(d.tier), ' ', h('b', {}, '#' + n), ' ', h('span', { class: 'title' }, d.title),
+      }, badge(d.tier), ' ', h('b', {}, '#' + n), ' ', h('span', { class: 'title', title: d.title }, headline(d)),
       h('small', {}, d.lane + ' ' + d.rank));
     }));
     if (open && !hits.length) found.append(h('li', { class: 'none' }, 'No pull request matches.'));
@@ -511,11 +525,12 @@
 
   function drawControls() {
     if (controls.hidden) {
-      controls.append(topicPicker, h('span', { class: 'finder' }, finder, found), chip);
+      controls.append(zoomer, topicPicker, h('span', { class: 'finder' }, finder, found), chip);
       controls.hidden = false;
       bar.querySelector('.bar-in').append(searchButton, helpButton);
     }
     topicPicker.value = state.topic || '';
+    drawZoom();
     chip.hidden = !state.pr;
     if (state.pr) {
       const d = pr(state.pr);
@@ -630,6 +645,8 @@
     }
     tbody.append(...rows);
     state.shown = end;
+    rungList = null;
+    applyZoom(state.z);
     footer.replaceChildren(listed.length
       ? (state.shown < listed.length ? 'Showing ' + state.shown + ' of ' + listed.length + '. ' : 'All ' + listed.length + ' shown.')
       : 'No pull requests in this lane' + (state.topic ? ' for this topic.' : '.'));
@@ -637,6 +654,8 @@
       footer.append(h('button', { type: 'button', class: 'link', onclick: () => drawMore(listed.length) }, 'Show all'));
     }
   }
+  // An item is shown by its written line when it has one (see the report's
+  // Rungs), with the title as written in the tooltip.
   function rowEl(n) {
     const d = pr(n), r = row(n);
     const open = state.expanded.has(n);
@@ -650,7 +669,7 @@
       }, String(d.rank))),
       h('td', { class: 'pr' },
         h('div', { class: 'line' }, badge(d.tier), ' ', h('a', { href: d.url }, '#' + n), ' ',
-          h('span', { class: 'title', title: d.title }, d.title)),
+          h('span', { class: 'title rung', title: d.title, 'data-pr': n }, headline(d))),
         h('div', { class: 'why', title: r.why.join(' \u00b7 ') }, tags, r.why.join(' \u00b7 '))),
       h('td', { class: 'num time' }, r.time),
       h('td', { class: 'num radius', title: r.radius + ' of ' + R.of + ' ' + R.noun }, r.radius ? String(r.radius) : '-'),
@@ -661,7 +680,11 @@
     // Rust writes the details as markup, with every text escaped.
     const t = document.createElement('template');
     t.innerHTML = row(n).detail;
-    box.append(t.content);
+    const wrap = h('div', { class: 'z-facts' });
+    const d = pr(n);
+    if (headline(d) !== d.title) wrap.append(h('p', { class: 'as-written' }, h('small', {}, 'Title as written: ' + d.title)));
+    wrap.append(t.content);
+    box.append(wrap);
     for (const d of box.querySelectorAll('details.overlaps')) {
       d.addEventListener('toggle', () => fillOverlaps(d), { once: true });
     }
@@ -700,11 +723,9 @@
     if (!tr) return;
     if (!e.target.closest('button') && window.getSelection && String(window.getSelection())) return;
     const n = Number(tr.dataset.n);
-    const next = tr.nextElementSibling;
     const open = !state.expanded.has(n);
     if (open) {
       state.expanded.add(n);
-      tr.after(detailEl(n));
       // Opening a row chooses its PR, for the other tabs.
       if (state.pr !== n) {
         state.pr = n;
@@ -717,10 +738,8 @@
       }
     } else {
       state.expanded.delete(n);
-      if (next && next.classList.contains('detail')) next.remove();
     }
-    tr.classList.toggle('open', open);
-    tr.querySelector('.expand').setAttribute('aria-expanded', String(open));
+    facts(tr, n, clamp01(state.z - 2));
   }
   // The merge plans: every plan is a card in the page. Without a topic the
   // lanes' cards show; with one, the topic's. A card's diagram is drawn
@@ -1221,7 +1240,7 @@
       add(g, [
         s('text', { class: 'strong', x: 14, y: 17 }, 'Issue #' + n.number),
         s('text', { class: 'votes', x: W - 14, y: 17, 'text-anchor': 'end' }, plural(d.votes, 'vote')),
-        s('text', { class: 'muted', x: 14, y: 33 }, short(d.title, 26)),
+        s('text', { class: 'muted', x: 14, y: 33 }, short(issueLine(n.number, d), 26)),
       ]);
       const label = 'Issue #' + n.number + ': ' + d.title + '. ' + plural(d.votes, 'vote');
       return clickable(g, label, () => { location.hash = 'issue-' + n.number; });
@@ -1445,7 +1464,7 @@
     for (const reason of d.waiting || []) if (reason !== 'draft') meta.push(reason);
     const li = h('li', { role: 'treeitem', 'aria-selected': String(n === state.pr) },
       h('button', { type: 'button', class: 'row' + (n === state.pr ? ' selected' : ''), onclick: () => select(n) },
-        badge(d.tier), h('span', { class: 'strong' }, '#' + n), h('span', { class: 'title' }, d.title),
+        badge(d.tier), h('span', { class: 'strong' }, '#' + n), h('span', { class: 'title', title: d.title }, headline(d)),
         d.fixes.map((i) => h('span', { class: 'tag' }, 'fixes #' + i)),
         h('span', { class: 'meta' }, meta.join(', '))));
     if (node.children.length) li.append(h('ul', { role: 'group' }, treeChildren(node, 'pr-' + n)));
@@ -1665,7 +1684,7 @@
       const place = merge ? (plan.merge.indexOf(n) + 1) + '. ' : '';
       const g = s('g', { class: 'tnode ' + p.side + (n === state.pr ? ' selected' : ''), transform: 'translate(' + p.x + ',' + p.y + ')' },
         s('circle', { class: 'dot', r: radius(n) }),
-        s('text', { class: 'strong', x: x, y: -2, 'text-anchor': anchor }, place + '#' + n + ' ' + short(d.title, 38)),
+        s('text', { class: 'strong', x: x, y: -2, 'text-anchor': anchor }, place + '#' + n + ' ' + short(headline(d), 38)),
         s('text', { class: 'muted', x: x, y: 13, 'text-anchor': anchor },
           merge ? d.lane + ' lane, place ' + d.rank + ', score ' + d.score.toFixed(1) : reasons[n]));
       const label = place + '#' + n + ': ' + d.title + '. Score ' + d.score + (merge ? '' : '; left out: ' + reasons[n]);
@@ -1682,6 +1701,346 @@
       plan.rebase.length ? plural(plan.rebase.length, 'other open pull request') + ' will need a rebase.' : 'No other open pull request will need a rebase.'));
     return parts;
   }
+
+  // The zoom. One value, state.z, from 1 to 3, shared by every list on
+  // the page: at 1 an item is its line, at 2 its gist (and, for a pull
+  // request, why it is where it is; for an issue, its notes), at 3 its
+  // facts too. Between two levels the lower text morphs into the upper:
+  // the words the two share slide from their place in one to their place
+  // in the other and the rest fade. Which words those are is decided in
+  // Rust (the anchors of a Ladder in src/views.rs); this script measures
+  // where each word lies at either level and moves it. Nothing is
+  // generated here. When the gesture ends, z settles on an integer. Rows
+  // outside the viewport are left alone while a gesture lasts and set
+  // when it settles.
+
+  const Z_MIN = 1, Z_MAX = 3;
+  const LEVELS = [[1, 'Lines', 'One line per item (-)'], [2, 'Gists', 'A sentence per item'], [3, 'Facts', 'Every item open (=)']];
+  const ZOOMED = ['overview', 'review', 'issues', 'unclaimed'];
+  const motionless = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+  const still = () => !!(motionless && motionless.matches);
+  const main = document.querySelector('main');
+  const wordsOf = (text) => text.split(/\s+/).filter(Boolean);
+  const clampZ = (z) => Math.min(Z_MAX, Math.max(Z_MIN, z));
+  const clamp01 = (t) => Math.min(1, Math.max(0, t));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const level = () => Math.round(state.z);
+  const atRest = (z) => Math.abs(z - Math.round(z)) < 0.002;
+
+  // A rung's ladder: a pull request's from its data, an issue's from the
+  // issue ladders. Without one the title stands at every level, and only
+  // reflows from one clipped line to its wrapped lines.
+  function ladderOf(el) {
+    if (el.dataset.pr) return pr(el.dataset.pr).ladder || null;
+    if (el.dataset.issue) return V.issue_ladders[el.dataset.issue] || null;
+    return null;
+  }
+  // What the zoom keeps of a rung element: its two texts, their anchors
+  // and its title as written; once a morph starts, where each word lies
+  // at either level and the words in flight.
+  const known = new WeakMap();
+  function rungOf(el) {
+    let m = known.get(el);
+    if (m) return m;
+    const ladder = ladderOf(el);
+    const lower = ladder ? ladder.line : el.textContent;
+    const upper = ladder ? ladder.gist : lower;
+    const anchors = ladder ? ladder.anchors : wordsOf(lower).map((w, i) => [i, i]);
+    m = { lower, upper, anchors, title: el.title || lower, measured: null, flight: null };
+    known.set(el, m);
+    return m;
+  }
+  // Where each word of a rung sits at the lower level and at the upper,
+  // relative to the rung's block, found by laying each text out in place
+  // at the block's current width. The upper text wraps; the lower is laid
+  // out as its list shows it.
+  function measure(el, m) {
+    const box = el.parentElement;
+    const width = box.clientWidth;
+    if (m.measured && m.measured.width === width) return m.measured;
+    const wrapped = box.classList.contains('z-wrap');
+    box.classList.remove('z-morph');
+    const lay = (text, wrap) => {
+      box.classList.toggle('z-wrap', wrap);
+      const spans = wordsOf(text).map((w) => h('span', {}, w));
+      el.replaceChildren(...spans.flatMap((s, i) => (i ? [' ', s] : [s])));
+      const o = box.getBoundingClientRect();
+      const x0 = o.left + box.clientLeft, y0 = o.top + box.clientTop;
+      const boxes = spans.map((s) => {
+        const b = s.getBoundingClientRect();
+        return { x: b.left - x0, y: b.top - y0, h: b.height };
+      });
+      return { boxes, bottom: boxes.reduce((y, b) => Math.max(y, b.y + b.h), 0) };
+    };
+    m.measured = { width, a: lay(m.lower, false), b: lay(m.upper, true) };
+    m.flight = null;
+    el.replaceChildren();
+    box.classList.toggle('z-wrap', wrapped);
+    return m.measured;
+  }
+  // One frame of a rung's morph at fraction t from its lower text to its
+  // upper. An anchored word flies between its two places; one more than
+  // two lines apart fades out and in instead.
+  function morph(el, m, t) {
+    const box = el.parentElement;
+    const { a, b } = measure(el, m);
+    if (!m.flight) {
+      const delta = b.bottom - a.bottom;
+      const toUpper = new Map(), toLower = new Map();
+      for (const [i, j] of m.anchors) {
+        const from = a.boxes[i], to = b.boxes[j];
+        if (from && to && Math.abs(to.y - from.y) <= 2.5 * from.h) {
+          toUpper.set(i, j);
+          toLower.set(j, i);
+        }
+      }
+      const flies = [];
+      wordsOf(m.lower).forEach((w, i) => flies.push({
+        el: h('span', { class: 'z-fly' }, w), from: a.boxes[i], to: toUpper.has(i) ? b.boxes[toUpper.get(i)] : null,
+      }));
+      wordsOf(m.upper).forEach((w, j) => {
+        if (!toLower.has(j)) flies.push({ el: h('span', { class: 'z-fly' }, w), from: null, to: b.boxes[j] });
+      });
+      const space = h('span', { class: 'z-space' });
+      el.replaceChildren(h('span', { class: 'z-ph' }, delta >= 0 ? m.lower : m.upper), space, ...flies.map((f) => f.el));
+      box.classList.add('z-morph');
+      box.classList.toggle('z-wrap', delta < 0);
+      m.flight = { flies, space, delta };
+    }
+    const { flies, space, delta } = m.flight;
+    for (const f of flies) {
+      const at = f.from && f.to ? { x: lerp(f.from.x, f.to.x, t), y: lerp(f.from.y, f.to.y, t) } : f.from || f.to;
+      f.el.style.transform = 'translate(' + at.x.toFixed(1) + 'px,' + at.y.toFixed(1) + 'px)';
+      f.el.style.opacity = f.from && f.to ? '' : String(f.from ? 1 - t : t);
+    }
+    space.style.height = (delta >= 0 ? delta * t : -delta * (1 - t)).toFixed(1) + 'px';
+  }
+  // A rung at rest, showing one text.
+  function settleRung(el, m, upper) {
+    const text = upper ? m.upper : m.lower;
+    if (m.flight || el.textContent !== text) el.textContent = text;
+    m.flight = null;
+    const box = el.parentElement;
+    box.classList.remove('z-morph');
+    box.classList.toggle('z-wrap', upper);
+  }
+
+  // The parts around a rung that come and go with the levels: hidden at
+  // 0, their full size at 1, and between, clipped to a fraction of their
+  // natural height.
+  const naturals = new WeakMap();
+  function natural(el) {
+    const width = el.clientWidth;
+    const c = naturals.get(el);
+    if (c && c.width === width) return c.height;
+    const was = el.style.height;
+    el.style.height = '';
+    const height = el.offsetHeight;
+    el.style.height = was;
+    naturals.set(el, { width, height });
+    return height;
+  }
+  function grow(el, t) {
+    if (!el) return;
+    if (t <= 0) {
+      el.classList.add('z-hidden');
+      return;
+    }
+    el.classList.remove('z-hidden');
+    if (t >= 1) {
+      el.classList.remove('z-grow');
+      el.style.height = '';
+      el.style.opacity = '';
+      return;
+    }
+    el.classList.add('z-grow');
+    el.style.height = (natural(el) * t).toFixed(1) + 'px';
+    el.style.opacity = String(t);
+  }
+  // The title as written, under an issue whose line stands in for it.
+  function titled(box, m, t) {
+    if (m.title === m.lower) return;
+    let el = box.querySelector(':scope > small.z-titled');
+    if (!el) {
+      if (t <= 0) return;
+      el = h('small', { class: 'z-titled' }, 'Title as written: ' + m.title);
+      box.append(el);
+    }
+    grow(el, t);
+  }
+  // A pull request's details: present when its row is open or the zoom
+  // asks for them, and between levels 2 and 3, a fraction of their height.
+  function facts(tr, n, t) {
+    const next = tr.nextElementSibling;
+    let detail = next && next.classList.contains('detail') ? next : null;
+    const open = state.expanded.has(n);
+    if (!open && t <= 0) {
+      if (detail) detail.remove();
+      markOpen(tr, false);
+      return;
+    }
+    if (!detail) {
+      detail = detailEl(n);
+      tr.after(detail);
+    }
+    markOpen(tr, true);
+    grow(detail.querySelector('.z-facts'), open ? 1 : t);
+  }
+  function markOpen(tr, open) {
+    tr.classList.toggle('open', open);
+    tr.querySelector('.expand').setAttribute('aria-expanded', String(open));
+  }
+  function extras(el, m, z) {
+    const t1 = clamp01(z - 1), t2 = clamp01(z - 2);
+    const box = el.parentElement;
+    const tr = el.closest('tr.row');
+    if (tr) {
+      grow(tr.querySelector('.why'), t1);
+      facts(tr, Number(tr.dataset.n), t2);
+    } else if (box.matches('td.issue')) {
+      grow(box.querySelector(':scope > small:not(.z-titled)'), t1);
+      titled(box, m, t2);
+    } else if (box.matches('p')) {
+      titled(box, m, t2);
+    } else {
+      const li = el.closest('li');
+      if (li) grow(li.querySelector(':scope > small'), t1);
+    }
+  }
+
+  // The current tab's rungs, found once per draw, and during a gesture,
+  // those on screen.
+  let rungList = null;
+  let inView = null;
+  function tabRungs() {
+    if (!rungList) rungList = [...document.getElementById(state.tab).querySelectorAll('.rung')];
+    return rungList;
+  }
+  function applyZoom(z) {
+    const list = tabRungs();
+    const resting = atRest(z);
+    if (!resting && !inView) {
+      inView = new Set(list.filter((el) => {
+        const r = el.parentElement.getBoundingClientRect();
+        return r.height > 0 && r.bottom > -300 && r.top < innerHeight + 300;
+      }));
+    }
+    const t1 = clamp01(z - 1);
+    for (const el of list) {
+      if (!resting && !inView.has(el)) continue;
+      const m = rungOf(el);
+      if (t1 > 0 && t1 < 1) morph(el, m, t1);
+      else settleRung(el, m, t1 >= 1);
+      extras(el, m, z);
+    }
+    main.dataset.z = String(Math.round(z));
+  }
+
+  // Input. Ctrl + wheel (a trackpad pinch arrives as one), a two-finger
+  // pinch on touch, the - and = keys and the buttons in the bar all move
+  // z; the hash keeps the level. The row under the pointer, or the first
+  // on screen, keeps its place while the list grows or shrinks around it.
+  let anchorRow = null, anchorTop = 0;
+  let timer = null, anim = null, velocity = 0;
+  function anchor(x, y) {
+    if (anchorRow) return;
+    const at = x != null && document.elementFromPoint(x, y);
+    let row = at && at.closest('tr, li, p');
+    if (!row) row = tabRungs().map((el) => el.closest('tr, li, p')).find((r) => r && r.getBoundingClientRect().bottom > 60) || null;
+    anchorRow = row;
+    anchorTop = row ? row.getBoundingClientRect().top : 0;
+  }
+  function keepAnchor() {
+    if (!anchorRow || !anchorRow.isConnected) return;
+    const now = anchorRow.getBoundingClientRect().top;
+    if (Math.abs(now - anchorTop) > 0.5) window.scrollBy(0, now - anchorTop);
+  }
+  function zoomTo(z, x, y) {
+    if (anim) cancelAnimationFrame(anim);
+    anim = null;
+    anchor(x, y);
+    velocity = z - state.z;
+    state.z = clampZ(z);
+    applyZoom(still() ? Math.round(state.z) : state.z);
+    keepAnchor();
+    clearTimeout(timer);
+    timer = setTimeout(settle, 120);
+  }
+  // On release z settles on the nearest level, or on the next one in the
+  // gesture's direction when it was still moving.
+  function settle() {
+    const z = state.z;
+    const target = Math.abs(velocity) > 0.05 ? (velocity > 0 ? Math.ceil(z - 0.001) : Math.floor(z + 0.001)) : Math.round(z);
+    animateTo(clampZ(target));
+  }
+  function animateTo(target) {
+    const from = state.z, dz = target - from, t0 = performance.now();
+    const span = still() ? 0 : 160 + 120 * Math.min(1, Math.abs(dz));
+    if (anim) cancelAnimationFrame(anim);
+    const step = (now) => {
+      const k = span ? Math.min(1, (now - t0) / span) : 1;
+      state.z = k < 1 ? from + dz * (1 - Math.pow(1 - k, 3)) : target;
+      applyZoom(state.z);
+      keepAnchor();
+      if (k < 1) {
+        anim = requestAnimationFrame(step);
+        return;
+      }
+      anim = null;
+      anchorRow = null;
+      inView = null;
+      velocity = 0;
+      writeHash();
+      drawZoom();
+    };
+    anim = requestAnimationFrame(step);
+  }
+  function setZoom(z) {
+    if (!ZOOMED.includes(state.tab)) return;
+    anchor();
+    animateTo(clampZ(z));
+  }
+  const zoomer = h('select', {
+    id: 'zoom', 'aria-label': 'Zoom', title: 'Zoom: pinch, Ctrl + scroll, or the - and = keys',
+    onchange: (e) => setZoom(Number(e.target.value)),
+  }, LEVELS.map(([z, name, what]) => h('option', { value: z, title: what }, name)));
+  function drawZoom() {
+    zoomer.hidden = !ZOOMED.includes(state.tab);
+    zoomer.value = String(level());
+  }
+  main.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey || !ZOOMED.includes(state.tab)) return;
+    e.preventDefault();
+    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+    zoomTo(state.z - dy / 100, e.clientX, e.clientY);
+  }, { passive: false });
+  let pinch = null;
+  const spread = (ts) => Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY);
+  main.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2 && ZOOMED.includes(state.tab)) {
+      pinch = { spread: spread(e.touches), z: state.z };
+      anchor((e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2);
+    }
+  }, { passive: true });
+  main.addEventListener('touchmove', (e) => {
+    if (!pinch || e.touches.length !== 2) return;
+    e.preventDefault();
+    zoomTo(pinch.z + Math.log2(spread(e.touches) / pinch.spread));
+  }, { passive: false });
+  main.addEventListener('touchend', () => {
+    if (!pinch) return;
+    pinch = null;
+    clearTimeout(timer);
+    settle();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target.closest('input, select, textarea, [contenteditable]')) return;
+    if (e.key === '-' || e.key === '_') setZoom(level() - 1);
+    else if (e.key === '=' || e.key === '+') setZoom(level() + 1);
+    else return;
+    e.preventDefault();
+  });
 
   window.addEventListener('hashchange', readHash);
   let resized = null;

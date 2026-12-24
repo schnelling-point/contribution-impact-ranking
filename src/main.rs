@@ -26,6 +26,7 @@ use contribution_impact_ranking::scores::Scorer;
 use contribution_impact_ranking::site;
 use contribution_impact_ranking::snapshot;
 use contribution_impact_ranking::store::Store;
+use contribution_impact_ranking::summaries;
 use contribution_impact_ranking::together::{self, Scope};
 use contribution_impact_ranking::topics::{self, Topics};
 use contribution_impact_ranking::views::Views;
@@ -119,6 +120,53 @@ enum Command {
         #[arg(long)]
         full: bool,
     },
+    /// Write the line and gist of each open item, for the page's zoom.
+    ///
+    /// Each open issue and pull request gets two short texts written by a
+    /// model from its title, labels, description and commit headlines: a
+    /// line of at most ten words that stands in for the title, and a gist
+    /// of one sentence, the written rungs of the ladder the page zooms
+    /// through (docs/semantic-zoom.md). They go
+    /// into a JSONL file that is committed beside the history. An item is
+    /// asked about only when it has no record, or its text or the prompt
+    /// changed. The model is reached through the llm-labeling runner, which
+    /// runs `claude -p`.
+    Ladders {
+        /// The target's TOML file.
+        #[arg(long)]
+        target: PathBuf,
+        /// The snapshot file. Defaults to data/<owner>-<name>.sqlite.
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// The ladders file. Defaults to ladders/<owner>-<name>.jsonl.
+        #[arg(long)]
+        ladders: Option<PathBuf>,
+        /// The llm-labeling runner. Defaults to $LLM_LABELING_RUNNER, else
+        /// `llm-labeling` on the path.
+        #[arg(long)]
+        runner: Option<PathBuf>,
+        /// The model, as `claude -p` names it.
+        #[arg(long, default_value = "opus")]
+        model: String,
+        /// How many questions the runner asks at once.
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+        /// Ask about at most this many items.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Ask again about items whose record is current.
+        #[arg(long)]
+        force: bool,
+        /// Say what would be asked, and ask nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Only compare the file with the snapshot and print the coverage
+        /// table.
+        #[arg(long)]
+        check: bool,
+        /// Only these item numbers.
+        numbers: Vec<u64>,
+    },
     /// Print a summary of each pull request in a snapshot.
     ///
     /// The summary gives each pull request's types, reach and blast radius,
@@ -179,6 +227,10 @@ enum Command {
         /// plan. The page shows each plan's build results.
         #[arg(long, num_args = 1..)]
         built: Vec<PathBuf>,
+        /// The file of written lines and gists (`ladders`). Defaults to
+        /// ladders/<owner>-<name>.jsonl; a missing file means none.
+        #[arg(long)]
+        ladders: Option<PathBuf>,
     },
     /// List the open pull requests that a branch or pull request relates to.
     ///
@@ -428,7 +480,8 @@ fn main() -> Result<ExitCode> {
             db,
             out,
             built,
-        } => write_report(&target, &repo, &rev, db, out, &built),
+            ladders,
+        } => write_report(&target, &repo, &rev, db, out, &built, ladders),
         Command::Related {
             target,
             repo,
@@ -492,6 +545,33 @@ fn main() -> Result<ExitCode> {
             };
             merge_together(&target, &repo, &rev, db, run)
         }
+        Command::Ladders {
+            target,
+            db,
+            ladders,
+            runner,
+            model,
+            concurrency,
+            limit,
+            force,
+            dry_run,
+            check,
+            numbers,
+        } => write_ladders(
+            &target,
+            db,
+            ladders,
+            runner,
+            model,
+            concurrency,
+            summaries::Options {
+                numbers,
+                limit,
+                force,
+                dry_run,
+            },
+            check,
+        ),
         Command::Count {
             target,
             repo,
@@ -554,6 +634,78 @@ fn default_db(repository: &Repository) -> PathBuf {
     PathBuf::from(format!("data/{}.sqlite", repository.slug()))
 }
 
+/// `ladders`: the line and gist of each open item, written by a model
+/// through the llm-labeling runner, into the target's ladders file.
+#[allow(clippy::too_many_arguments)]
+fn write_ladders(
+    target: &Path,
+    db: Option<PathBuf>,
+    ladders: Option<PathBuf>,
+    runner: Option<PathBuf>,
+    model: String,
+    concurrency: usize,
+    options: summaries::Options,
+    check: bool,
+) -> Result<ExitCode> {
+    let config = Config::load(target)?;
+    let Repository { owner, name, .. } = &config.repository;
+    let repo = format!("{owner}/{name}");
+    let db = db.unwrap_or_else(|| default_db(&config.repository));
+    if !db.exists() {
+        bail!("{} does not exist; run `snapshot` first", db.display());
+    }
+    let store = Store::open(&db)?;
+    let items = store.items(&repo)?;
+    let path = ladders
+        .unwrap_or_else(|| PathBuf::from(format!("ladders/{}.jsonl", config.repository.slug())));
+    let mut ladders = summaries::Ladders::load(&path)?;
+    if check {
+        print!("{}", summaries::table(&items, &ladders));
+        return Ok(ExitCode::SUCCESS);
+    }
+    let work_dir = db.with_extension("ladders").join(summaries::PROMPT_VERSION);
+    let generator = if options.dry_run {
+        None
+    } else {
+        Some(summaries::Runner::find(
+            runner,
+            model,
+            concurrency,
+            work_dir,
+            options.force,
+        )?)
+    };
+    let dry = summaries::Runner {
+        bin: PathBuf::new(),
+        model: String::new(),
+        concurrency: 1,
+        work_dir: PathBuf::new(),
+        reask: false,
+    };
+    let generator: &dyn summaries::Generator = match &generator {
+        Some(runner) => runner,
+        None => &dry,
+    };
+    let outcome = summaries::run(
+        &items,
+        config.repository.about.as_deref(),
+        generator,
+        &mut ladders,
+        &options,
+        &mut std::io::stdout(),
+    )?;
+    if outcome.written > 0 {
+        ladders.save(&path)?;
+        println!("{}: {} records", path.display(), ladders.records.len());
+    }
+    print!("{}", summaries::table(&items, &ladders));
+    Ok(if outcome.failed.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
 /// Builds the report that `analyze` prints and `report` writes. With
 /// `proposing`, the branch it names is added as the pull request it would
 /// open.
@@ -564,8 +716,13 @@ fn build_report(
     db: Option<PathBuf>,
     numbers: &[u64],
     proposing: Option<&ProposedBranch>,
+    ladders: Option<PathBuf>,
 ) -> Result<BuiltReport> {
     let config = Config::load(target)?;
+    let ladders =
+        summaries::Ladders::load(&ladders.unwrap_or_else(|| {
+            PathBuf::from(format!("ladders/{}.jsonl", config.repository.slug()))
+        }))?;
     let Repository { owner, name, .. } = &config.repository;
     let repo = format!("{owner}/{name}");
     let db = db.unwrap_or_else(|| default_db(&config.repository));
@@ -693,6 +850,7 @@ fn build_report(
         gathered: &gathered,
         repeats: &repeats,
         graph: &graph,
+        ladders: &ladders,
     });
     report.about = config.repository.about.clone();
     for warning in &report.warnings {
@@ -799,7 +957,7 @@ fn merge_together(
         }
         false => (Vec::new(), None, None, PathBuf::new()),
     };
-    let built = build_report(target, repo_path, rev, db, &[], None)?;
+    let built = build_report(target, repo_path, rev, db, &[], None, None)?;
     let report = &built.report;
     // With no scope given, plan each review lane that has pull requests.
     let scopes = match scopes.is_empty() {
@@ -946,7 +1104,7 @@ fn related(
     proposing: Option<ProposedBranch>,
     json: bool,
 ) -> Result<ExitCode> {
-    let built = build_report(target, repo_path, rev, db, &[], proposing.as_ref())?;
+    let built = build_report(target, repo_path, rev, db, &[], proposing.as_ref(), None)?;
     let report = &built.report;
     let mut asked: Vec<u64> = built.asked.into_iter().collect();
     for &number in numbers {
@@ -973,7 +1131,7 @@ fn analyze(
     db: Option<PathBuf>,
     numbers: &[u64],
 ) -> Result<ExitCode> {
-    let report = build_report(target, repo_path, rev, db, numbers, None)?.report;
+    let report = build_report(target, repo_path, rev, db, numbers, None, None)?.report;
     print!("{}", report::text(&report));
     Ok(ExitCode::SUCCESS)
 }
@@ -985,6 +1143,7 @@ fn write_report(
     db: Option<PathBuf>,
     out: Option<PathBuf>,
     built: &[PathBuf],
+    ladders: Option<PathBuf>,
 ) -> Result<ExitCode> {
     // Read the build results first, so that a bad --built file fails
     // before the slow work of building the report.
@@ -998,7 +1157,7 @@ fn write_report(
         work,
         heads,
         ..
-    } = build_report(target, repo_path, rev, db, &[], None)?;
+    } = build_report(target, repo_path, rev, db, &[], None, ladders)?;
     let warned = report.warnings.len();
     together::put_in(&mut report, &work, &heads);
     together::put_built(&mut report, picked);
@@ -1051,7 +1210,7 @@ fn count(
     db: Option<PathBuf>,
     path: &Path,
 ) -> Result<ExitCode> {
-    let BuiltReport { report, .. } = build_report(target, repo_path, rev, db, &[], None)?;
+    let BuiltReport { report, .. } = build_report(target, repo_path, rev, db, &[], None, None)?;
     let row = history::counts(&report)?;
     let old = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -1222,7 +1381,7 @@ fn sync_project(
     board: BoardRef,
     run: SyncRun,
 ) -> Result<ExitCode> {
-    let report = build_report(target, repo_path, rev, db, &[], None)?.report;
+    let report = build_report(target, repo_path, rev, db, &[], None, None)?.report;
     let wanted = project::wanted(&report, run.page.as_deref());
     let url = format!(
         "https://github.com/{}/{}/projects/{}",
