@@ -56,7 +56,7 @@ The wording matters: a gist asked to "carry what the line could not"
 anchored the line at 0.22; asked to grow out of the line, at 1.00. Over
 the 1,105 open items of the Candle snapshot (2026-12-24, prompt
 `ladder-v5`) the line's content words appear in order in the gist at a
-median of 1.00 (956 of the gists open with the line verbatim), and the
+median of 1.00 (949 of the gists open with the line verbatim), and the
 title's in the line at a median of 0.57, since the line rewrites the
 title into one shape. The aligner does no stemming, so "Add" in a
 headline and "Adds" in a sentence do not anchor. An earlier design cut
@@ -118,7 +118,7 @@ daily workflow; a fake transport serves the tests.
 | Run | Items | Measured |
 |---|---|---|
 | Eight samples, concurrency 4 | 8 | 50 seconds; about 10 cents per item at API prices |
-| Whole snapshot, concurrency 8 (2026-12-24) | 1,105 | 16 minutes; none failed, none needed the second ask; lines a median 8 words and 54 characters, at most 11 words; gists 14 to 24 words |
+| Whole snapshot, concurrency 8 (2026-12-24, `ladder-v5`) | 1,105 | 16 minutes; none needed the second ask; lines a median 8 words and 54 characters, at most 11 words and 72 characters; gists 12 to 23 words |
 | A day | 7 to 55 items updated, in December | minutes |
 
 Cache: `ladders/<owner>-<name>.jsonl`, committed with the repository, one
