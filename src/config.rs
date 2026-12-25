@@ -638,6 +638,12 @@ pub struct EndpointKind {
     pub paths: Vec<String>,
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// Its end points may exist only in open changes for now, as a
+    /// directory the first such change creates, so `paths` may match
+    /// nothing in the base tree. Without it, a pattern that matches nothing
+    /// is a problem, since it is most often a typo.
+    #[serde(default)]
+    pub only_in_changes: bool,
 }
 
 /// One way for a type to apply. It matches when every condition it sets
@@ -774,7 +780,15 @@ impl Config {
         }
         for (kind, rule) in &self.endpoints {
             let at = format!("endpoints.{kind}");
-            let include = compile_all(&at, "paths", &rule.paths, anywhere, NOTHING, &mut problems);
+            let candidates = if rule.only_in_changes { None } else { anywhere };
+            let include = compile_all(
+                &at,
+                "paths",
+                &rule.paths,
+                candidates,
+                NOTHING,
+                &mut problems,
+            );
             // An exclude is stale unless it removes something `paths`
             // reaches: a match, or a directory containing one. If `paths`
             // matched nothing, that is already reported, so skip the check.
@@ -1578,6 +1592,20 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_only_in_changes_may_match_nothing_yet() {
+        let endpoints = check(&format!(
+            "{HEADER}
+            [endpoints.models]
+            paths = [\"models/*\"]
+            [endpoints.experiments]
+            paths = [\"experiments/*\"]
+            only_in_changes = true"
+        ))
+        .unwrap();
+        assert!(endpoints["experiments"].is_empty());
+    }
+
+    #[test]
     fn reports_every_problem_not_just_the_first() {
         let problems = check(&format!(
             "{HEADER}
@@ -1948,6 +1976,7 @@ mod tests {
         let kind = EndpointKind {
             paths: vec!["models/**".into()],
             exclude: vec!["models/mod.rs".into(), "models/whisper/audio.rs".into()],
+            only_in_changes: false,
         };
         let matcher = EndpointMatcher::new(&kind).unwrap();
         assert_eq!(

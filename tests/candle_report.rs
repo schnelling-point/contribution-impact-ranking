@@ -4375,9 +4375,9 @@ fn the_page_uses_the_targets_own_kinds_of_end_point() {
     let (report, views) = built(&[]);
     let html = report::html(&report, &views).unwrap();
     for wording in [
-        "The end points (backends, examples and models) a pull request adds or edits",
-        "The code's end points (backends, examples and models) by directory",
-        "End points are the units that reach is counted in (backends, examples and models).",
+        "The end points (backends, examples, experiments and models) a pull request adds or edits",
+        "The code's end points (backends, examples, experiments and models) by directory",
+        "End points are the units that reach is counted in (backends, examples, experiments and models).",
     ] {
         assert!(html.contains(wording), "{wording}");
     }

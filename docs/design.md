@@ -960,7 +960,7 @@ document the schema:
 - `[repository]`: `owner`, `name` and `branch`, and `about`, the
   sentence under the report page's heading
 - `[board]`: the Projects board's `url`
-- `[endpoints.<kind>]`: `paths` and `exclude`
+- `[endpoints.<kind>]`: `paths`, `exclude` and `only_in_changes`
 - `[[types.<name>]]`: rules with `match`, `paths`, `files`, `adds`,
   `allow_edits` and `title`
 - `[[topics.<name>]]`: rules with `kind`, `types`, `machines`, `paths`,
