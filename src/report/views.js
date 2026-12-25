@@ -258,6 +258,9 @@
         pick.value = '';
         pick.dispatchEvent(new Event('change'));
       }
+      // A term the current tab's help leaves out: show it anyway.
+      const term = target.closest('#help [data-tabs]');
+      if (term) term.classList.add('asked');
       // A term in the closed help: open it, since the contents of a closed
       // details element have no box to scroll to.
       for (let d = target.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
@@ -390,6 +393,13 @@
       if (here) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
       if (here && a.closest('.menu')) inMore = a;
+    }
+    // The help shows the current tab's part, under the tab's name.
+    const helpBox = document.getElementById('help');
+    if (helpBox) {
+      helpBox.dataset.tab = state.tab;
+      const link = nav.querySelector('a[href="#' + state.tab + '"]');
+      if (link) helpBox.querySelector('.help-tab').textContent = link.firstChild.textContent.trim();
     }
     // A tab under More shows its name in the bar while it is open.
     more.querySelector('summary').firstChild.textContent = inMore ? inMore.firstChild.textContent.trim() : 'More';
