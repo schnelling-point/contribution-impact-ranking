@@ -1234,6 +1234,11 @@ impl Report {
                     .collect();
                 let mut repeats = inputs.repeats.clone();
                 repeats.edited_by(&open);
+                repeats.copied_by(|number| {
+                    changes
+                        .get(&number)
+                        .is_some_and(|item| item.state == ItemState::Open)
+                });
                 repeats
             },
             graph,

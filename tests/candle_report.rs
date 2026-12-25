@@ -21,7 +21,9 @@ use contribution_impact_ranking::model::{ChangedFile, FileStatus, Item, ItemKind
 use contribution_impact_ranking::order::{self, Lane};
 use contribution_impact_ranking::proposed::{self, Proposal};
 use contribution_impact_ranking::relations::{self, Related, Relation, Relations};
-use contribution_impact_ranking::repeats::{ChangeCopies, Cut, FamilyRef, Repeats, Replaced};
+use contribution_impact_ranking::repeats::{
+    ChangeCopies, Counted, Cut, FamilyRef, Repeats, Replaced,
+};
 use contribution_impact_ranking::repo::{Branch, BranchCommit, Tree, WorkClone};
 use contribution_impact_ranking::report::{
     self, Alike, BumpReport, BumpedDependency, Inputs, Report, TopicCount,
@@ -916,6 +918,18 @@ fn repeated_code_is_mapped_with_its_copies_and_the_pull_requests_editing_them() 
     assert_eq!(sizes, [30, 23, 5, 3, 3, 2, 2]);
     assert_eq!((rope.copies(), rope.files()), (68, 39));
     assert_eq!(repeats.copied_files(), 173);
+    // The open pull requests that add copies are kept beside those that
+    // edit them: #3458 edits a copy of the constructor and adds one of each
+    // method, and #3450 adds two copies of the apply method.
+    let counted = |list: &[Counted]| -> Vec<(u64, usize)> {
+        list.iter().map(|c| (c.number, c.count)).collect()
+    };
+    assert_eq!(counted(&rope.families[0].adding), [(3458, 1), (4110, 1)]);
+    assert_eq!(
+        counted(&rope.families[1].adding),
+        [(3450, 2), (3458, 1), (4110, 1)]
+    );
+    assert!(rope.families.iter().all(|f| f.replacing.is_empty()));
     // rotate_half: candle-nn's copy is the shared version that the models'
     // copies could call.
     let half = family("rotate_half");
@@ -1010,7 +1024,28 @@ fn repeated_code_is_mapped_with_its_copies_and_the_pull_requests_editing_them() 
         }
     }
     assert!(checked > 0);
-    assert!(piece.contains(&format!("{}, {}, {}", link(3236), link(3458), link(3520))));
+    assert!(piece.contains(&format!(
+        "<td><div>edit: {}, {}, {}</div><div>add 2 copies: {}, {}</div></td>",
+        link(3236),
+        link(3458),
+        link(3520),
+        link(3458),
+        link(4110)
+    )));
+    assert!(piece.contains(&format!(
+        "<div>edit: {}, {}</div><div>add 4 copies: {} (2), {}, {}</div>",
+        link(3666),
+        link(3668),
+        link(3450),
+        link(3458),
+        link(4110)
+    )));
+    assert!(piece.contains("one shared version per family would replace"));
+    assert!(
+        piece.contains(" lines. 3 open pull requests add 6 copies.</p>"),
+        "{piece}"
+    );
+    assert!(piece.contains("<th scope=\"col\">Open pull requests</th>"));
     let half = part(&html, "<h3 id=\"repeat-rotate_half\">");
     let nn = format!(
         "<a href=\"https://github.com/huggingface/candle/blob/{}/candle-nn/src/rotary_emb.rs\
@@ -1037,6 +1072,7 @@ fn repeated_code_is_mapped_with_its_copies_and_the_pull_requests_editing_them() 
         "\n  RotaryEmbedding: {} lines, 68 copies in 39 files; RotaryEmbedding::new 30, ",
         rope.replaced()
     )));
+    assert!(text.contains(" and 4 more; 3 open pull requests add 6 copies\n"));
     assert!(text.contains("       edits repeated code: RotaryEmbedding::new (30 copies)\n"));
 
     // Only open pull requests count as editing a family: once closed,
@@ -1052,6 +1088,19 @@ fn repeated_code_is_mapped_with_its_copies_and_the_pull_requests_editing_them() 
         .unwrap();
     assert_eq!(new.changes, [3236, 3458]);
     assert!(closed.change(3520).is_some());
+    // The same holds for adding copies: once #3450 is closed, its two
+    // copies of the apply method aren't counted.
+    let (closed, _) = built_editing(&[3450], &candle_config(), |items, _| {
+        let item = items.iter_mut().find(|i| i.number == 3450).unwrap();
+        item.state = ItemState::Closed;
+    });
+    let apply = closed
+        .repeats
+        .families()
+        .find(|f| f.name() == "RotaryEmbedding::apply_rotary_emb_qkv")
+        .unwrap();
+    assert!(apply.adding.iter().all(|c| c.number != 3450));
+    assert_eq!(apply.adding.len(), 2);
 
     // A map of repeated code that couldn't be read gives a warning, and the
     // rest of the report is still built.
@@ -1395,20 +1444,35 @@ fn copies_replaced_raise_a_score_and_each_format_shows_them() {
         copies: 30,
         shared: Vec::new(),
     };
-    let cut = |file: &str, left| Cut {
-        file: format!("candle-transformers/src/models/{file}"),
-        item: "RotaryEmbedding::new".into(),
-        lines: 20,
-        left,
+    // A cut of the 30-copy family's copy in `file`, at its line.
+    let cut = |repeats: &Repeats, file: &str, left| {
+        let file = format!("candle-transformers/src/models/{file}");
+        let start = (repeats.families())
+            .filter(|f| f.name() == rope.name && f.copies.len() == rope.copies)
+            .flat_map(|f| &f.copies)
+            .find(|c| c.file == file)
+            .unwrap()
+            .start;
+        Cut {
+            file,
+            item: "RotaryEmbedding::new".into(),
+            start,
+            lines: 20,
+            left,
+        }
     };
     let replacing = |text: &str| {
         built_editing(&[], text, |_, git| {
+            let cuts = vec![
+                cut(&git.repeats, "gemma.rs", 0),
+                cut(&git.repeats, "gemma2.rs", 3),
+            ];
             git.repeats.changes.push(ChangeCopies {
                 number: 3666,
                 adds: Vec::new(),
                 replaces: vec![Replaced {
                     family: rope.clone(),
-                    cuts: vec![cut("gemma.rs", 0), cut("llama.rs", 3)],
+                    cuts,
                     count: 2,
                 }],
             });
@@ -1419,6 +1483,17 @@ fn copies_replaced_raise_a_score_and_each_format_shows_them() {
     let (report, views) = replacing(&candle_config());
     let change = report.change(3666).unwrap();
     assert_eq!(change.replaced, 2);
+    // The cuts are copies in the 30-copy family, not in the 3-copy family
+    // that has the same name.
+    let families = &report.repeats.pieces[3].families;
+    assert_eq!(
+        families[0].replacing,
+        [Counted {
+            number: 3666,
+            count: 2
+        }]
+    );
+    assert!(families[1..].iter().all(|f| f.replacing.is_empty()));
     // The score is (1 + 2) times the score without them.
     assert!((change.score / before.score - 3.0).abs() < 1e-12);
     assert!(
@@ -1439,7 +1514,7 @@ fn copies_replaced_raise_a_score_and_each_format_shows_them() {
          code</summary><ul><li><a href=\"#repeat-RotaryEmbedding\"><code>RotaryEmbedding::new\
          </code></a>: 2 of 30 copies; <code>RotaryEmbedding::new</code> in \
          <code>candle-transformers/src/models/gemma.rs</code> removed, \
-         <code>RotaryEmbedding::new</code> in <code>candle-transformers/src/models/llama.rs</code> \
+         <code>RotaryEmbedding::new</code> in <code>candle-transformers/src/models/gemma2.rs</code> \
          cut from 20 lines to 3</li></ul></details>"
     ));
     assert!(html.contains(
@@ -1447,6 +1522,15 @@ fn copies_replaced_raise_a_score_and_each_format_shows_them() {
          repeated code, and 6 copy <a href=\"#check-copies-code\">code from other files</a>."
     ));
     assert!(html.contains("<dt id=\"term-copies-replaced\">Copies replaced</dt>"));
+    // The piece lists it among the pull requests that replace its copies.
+    let piece = part(&html, "<h3 id=\"repeat-RotaryEmbedding\">");
+    assert!(piece.contains("3 open pull requests add 6 copies, and 1 replaces 2 copies.</p>"));
+    assert!(piece.contains(&format!(
+        "<div>add 2 copies: {}, {}</div><div>replace 2 copies: {} (2)</div>",
+        link(3458),
+        link(4110),
+        link(3666)
+    )));
     let text = report::text(&report);
     assert!(
         text.contains(

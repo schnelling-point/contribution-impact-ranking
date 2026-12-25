@@ -465,10 +465,12 @@ one file has a copy in several of its piece's families; a piece counts its
 copies across families and, separately, the files they are in, each once.
 Candle's `RotaryEmbedding` has 68 copies in 39 files. A copy outside every
 end point is a shared version the others could call. Each family lists the
-open pull requests that edit one of its copies. Families that look similar
-in text may still differ in what the names stand for: a model and its
-quantized copy read the same but use `Linear` and `QMatMul`, so their
-shared version would have to be generic over its weights.
+open pull requests that edit one of its copies, those that add copies of it
+and those that replace copies, with how many each adds or replaces, so a
+reader sees whether open work grows the family or shrinks it. Families that
+look similar in text may still differ in what the names stand for: a model
+and its quantized copy read the same but use `Linear` and `QMatMul`, so
+their shared version would have to be generic over its weights.
 
 For each open pull request, `repeats` compares the items it adds with the
 revision's items in other files. A copy removed in one place and an item
@@ -541,7 +543,7 @@ behind a button.
 | Stacks | View 3, and the series |
 | Issues | Open issues with fixes waiting to merge, grouped into problems, and the pull requests that fix them, smallest first |
 | Dependencies | Every dependency an open pull request bumps in a manifest, with what the revision requires now |
-| Repeated code | The families of repeated code, and the open pull requests that edit or add copies |
+| Repeated code | The families of repeated code, and the open pull requests that edit, add or replace copies |
 
 **Rows.** A row of the review order is two lines: its place, risk, number
 and title, then the short reasons for its place, with its review time,

@@ -128,9 +128,12 @@ pub struct Replaced {
 /// A copy that a change cuts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cut {
-    /// Where it is at the revision.
+    /// Where it is at the revision: its file, its item, and its first line,
+    /// which tells it from another item of the same name in the file.
     pub file: String,
     pub item: String,
+    #[serde(default)]
+    pub start: usize,
     /// Its number of lines at the change's base, and at its head (0 if the
     /// change removes it).
     pub lines: usize,
@@ -198,6 +201,30 @@ pub struct Family {
     /// fills in for the report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<u64>,
+    /// The open changes that add copies of it, and how many each adds,
+    /// which [`Repeats::copied_by`] fills in for the report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adding: Vec<Counted>,
+    /// The open changes that replace copies of it, and how many each
+    /// replaces, which [`Repeats::copied_by`] fills in for the report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replacing: Vec<Counted>,
+}
+
+/// Where a family is: its piece's index in [`Repeats::pieces`], and its own
+/// in [`Piece::families`].
+type At = (usize, usize);
+
+/// A change and how many copies of a family it adds or replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counted {
+    pub number: u64,
+    pub count: usize,
+}
+
+/// The total count of `counted`.
+pub fn total(counted: &[Counted]) -> usize {
+    counted.iter().map(|c| c.count).sum()
 }
 
 /// One copy: an item, where it is, and how similar it is to the others.
@@ -349,6 +376,70 @@ impl Repeats {
 }
 
 impl Repeats {
+    /// Sets each family's `adding` and `replacing` from what the changes
+    /// that `open` accepts add and replace (see [`ChangeCopies`]). An added
+    /// item belongs to the family of the copy it is like, and a replaced
+    /// copy to the family of the copy cut, both found by where the copy is
+    /// at the revision, since two families of a piece can share a name.
+    pub fn copied_by(&mut self, open: impl Fn(u64) -> bool) {
+        // Each copy's family, by file, item and first line: a file can have
+        // two items with one name (two `Foo::new` behind different
+        // features), each in its own family.
+        let mut at: HashMap<(&str, &str, usize), At> = HashMap::new();
+        for (p, piece) in self.pieces.iter().enumerate() {
+            for (f, family) in piece.families.iter().enumerate() {
+                for copy in &family.copies {
+                    at.insert((copy.file.as_str(), copy.item.as_str(), copy.start), (p, f));
+                }
+            }
+        }
+        // The family of the copy at `file`, `item` and `start`, in the piece
+        // `of` names: of the copy an added item is like, or of a copy cut.
+        let family = |of: &FamilyRef, file: &str, item: &str, start: usize| {
+            (at.get(&(file, item, start)).copied())
+                .filter(|&(p, _)| self.pieces[p].name == of.piece)
+        };
+        let mut adding: BTreeMap<At, BTreeMap<u64, usize>> = BTreeMap::new();
+        let mut replacing: BTreeMap<At, BTreeMap<u64, usize>> = BTreeMap::new();
+        for change in self.changes.iter().filter(|c| open(c.number)) {
+            for added in &change.adds {
+                let Some(of) = &added.family else { continue };
+                let like = &added.like;
+                if let Some(at) = family(of, &like.file, &like.item, like.start) {
+                    *adding
+                        .entry(at)
+                        .or_default()
+                        .entry(change.number)
+                        .or_default() += 1;
+                }
+            }
+            for replaced in change.replaces.iter().filter(|r| r.count > 0) {
+                let at = (replaced.cuts.iter())
+                    .find_map(|cut| family(&replaced.family, &cut.file, &cut.item, cut.start));
+                if let Some(at) = at {
+                    *replacing
+                        .entry(at)
+                        .or_default()
+                        .entry(change.number)
+                        .or_default() += replaced.count;
+                }
+            }
+        }
+        let counted = |counts: Option<&BTreeMap<u64, usize>>| -> Vec<Counted> {
+            counts
+                .into_iter()
+                .flatten()
+                .map(|(&number, &count)| Counted { number, count })
+                .collect()
+        };
+        for (p, piece) in self.pieces.iter_mut().enumerate() {
+            for (f, family) in piece.families.iter_mut().enumerate() {
+                family.adding = counted(adding.get(&(p, f)));
+                family.replacing = counted(replacing.get(&(p, f)));
+            }
+        }
+    }
+
     /// What change `number` does to the code compared, if anything.
     pub fn of(&self, number: u64) -> Option<&ChangeCopies> {
         self.changes.iter().find(|c| c.number == number)
@@ -618,6 +709,8 @@ fn build<'a>(
             Family {
                 copies,
                 changes: Vec::new(),
+                adding: Vec::new(),
+                replacing: Vec::new(),
             },
             indices,
         ));
@@ -919,6 +1012,7 @@ impl Map<'_> {
                             Cut {
                                 file: self.files[self.units[u].0].0.clone(),
                                 item: item.clone(),
+                                start: self.units[u].1.start,
                                 lines: before,
                                 left: left.unwrap_or(0),
                             },
@@ -1181,6 +1275,116 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::repo::testing::{commit, git, write};
+
+    #[test]
+    fn copies_added_and_replaced_count_in_the_family_of_the_copy_they_name() {
+        let copy = |file: &str, start: usize| CodeCopy {
+            file: format!("models/{file}"),
+            item: "Foo::new".into(),
+            start,
+            end: start + 9,
+            tokens: 50,
+            similarity: 1.0,
+            endpoint: Some(format!("models/{file}")),
+        };
+        let family = |copies: Vec<CodeCopy>| Family {
+            copies,
+            changes: Vec::new(),
+            adding: Vec::new(),
+            replacing: Vec::new(),
+        };
+        // a.rs has two `Foo::new`, behind different features, in two
+        // families with the same name and the same number of copies.
+        let first = family(vec![copy("a.rs", 1), copy("b.rs", 1)]);
+        let second = family(vec![copy("a.rs", 20), copy("c.rs", 1)]);
+        let reference = |f: &Family| FamilyRef {
+            piece: "Foo".into(),
+            name: f.name().to_string(),
+            copies: f.copies.len(),
+            shared: Vec::new(),
+        };
+        // An item added in a new file, like `copy` of `family`.
+        let added = |like: CodeCopy, family: &Family| Added {
+            file: "models/new.rs".into(),
+            item: "Foo::new".into(),
+            start: 1,
+            end: 10,
+            like,
+            family: Some(reference(family)),
+        };
+        let (like_first, like_second) = (
+            added(copy("b.rs", 1), &first),
+            added(copy("a.rs", 20), &second),
+        );
+        // A cut of the copy in a.rs that starts at `start`.
+        let replaced = |start: usize, family: &Family| Replaced {
+            family: reference(family),
+            cuts: vec![Cut {
+                file: "models/a.rs".into(),
+                item: "Foo::new".into(),
+                start,
+                lines: 10,
+                left: 2,
+            }],
+            count: 1,
+        };
+        let (cut_first, cut_second) = (replaced(1, &first), replaced(20, &second));
+        let mut repeats = Repeats {
+            pieces: vec![Piece {
+                name: "Foo".into(),
+                families: vec![first, second],
+            }],
+            changes: vec![
+                ChangeCopies {
+                    number: 1,
+                    adds: vec![like_second.clone(), like_second],
+                    replaces: vec![cut_second],
+                },
+                ChangeCopies {
+                    number: 2,
+                    adds: vec![like_first],
+                    replaces: vec![cut_first],
+                },
+            ],
+            ..Default::default()
+        };
+        repeats.copied_by(|_| true);
+        let [first, second] = &repeats.pieces[0].families[..] else {
+            panic!("two families")
+        };
+        assert_eq!(
+            first.adding,
+            [Counted {
+                number: 2,
+                count: 1
+            }]
+        );
+        assert_eq!(
+            first.replacing,
+            [Counted {
+                number: 2,
+                count: 1
+            }]
+        );
+        assert_eq!(
+            second.adding,
+            [Counted {
+                number: 1,
+                count: 2
+            }]
+        );
+        assert_eq!(
+            second.replacing,
+            [Counted {
+                number: 1,
+                count: 1
+            }]
+        );
+        // A closed change counts in neither.
+        repeats.copied_by(|number| number != 1);
+        assert!(repeats.pieces[0].families[1].adding.is_empty());
+        assert!(repeats.pieces[0].families[1].replacing.is_empty());
+    }
 
     #[test]
     fn the_prefix_filter_finds_every_pair_a_full_comparison_does() {
@@ -1579,6 +1783,7 @@ min_tokens = 30
             [Cut {
                 file: "models/b.rs".into(),
                 item: "rotate_half".into(),
+                start: 2,
                 lines: 7,
                 left: 3,
             }]
@@ -2046,6 +2251,7 @@ min_tokens = 30
             [Cut {
                 file: "models/b.rs".into(),
                 item: "rotate_half".into(),
+                start: 2,
                 lines: 7,
                 left: 3,
             }]
