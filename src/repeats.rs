@@ -63,6 +63,30 @@ pub struct Repeats {
     /// changes that copy it or replace copies of it, ordered by number.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<ChangeCopies>,
+    /// The totals for each kind of end point, the most lines first, which
+    /// [`Repeats::classify`] fills in for the report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<Totals>,
+}
+
+/// The repeated code of one kind of end point, or of all of it: the
+/// families of that kind, and the pieces with one of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Totals {
+    /// The kind of end point, such as `models`, or `None` for the families
+    /// with no copy in an end point (see [`Family::class`]).
+    pub class: Option<String>,
+    pub pieces: usize,
+    pub families: usize,
+    pub copies: usize,
+    /// The files its copies are in, each counted once.
+    pub files: usize,
+    /// The lines one shared version per family would replace.
+    pub replaced: usize,
+    /// The families that already have a shared version.
+    pub shared: usize,
+    /// The families an open change edits a copy of.
+    pub edited: usize,
 }
 
 /// What a change does, at its head, to the code compared at the revision.
@@ -209,6 +233,13 @@ pub struct Family {
     /// replaces, which [`Repeats::copied_by`] fills in for the report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replacing: Vec<Counted>,
+    /// The kind of end point its copies are in, such as `models`: the kind
+    /// most of them are in, if they are in several, and `None` if none is
+    /// in an end point. Its shared versions don't count, since they are
+    /// outside every end point by definition. [`Repeats::classify`] fills
+    /// it in for the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
 }
 
 /// Where a family is: its piece's index in [`Repeats::pieces`], and its own
@@ -437,6 +468,52 @@ impl Repeats {
                 family.adding = counted(adding.get(&(p, f)));
                 family.replacing = counted(replacing.get(&(p, f)));
             }
+        }
+    }
+
+    /// Sets each family's `class` from the kind of end point that `kind`
+    /// gives each of its copies' files, and `classes` to the totals of
+    /// each class. Call it after [`Repeats::edited_by`], whose changes the
+    /// totals count.
+    pub fn classify(&mut self, kind: impl Fn(&str) -> Option<String>) {
+        for family in self.pieces.iter_mut().flat_map(|p| &mut p.families) {
+            let kinds: Vec<String> = (family.copies.iter())
+                .filter(|c| c.endpoint.is_some())
+                .filter_map(|c| kind(&c.file))
+                .collect();
+            family.class = (!kinds.is_empty())
+                .then(|| most_common(kinds.iter().map(String::as_str)).to_string());
+        }
+        let classes: BTreeSet<Option<&str>> = self.families().map(|f| f.class.as_deref()).collect();
+        let mut totals: Vec<Totals> = classes
+            .into_iter()
+            .map(|class| Totals {
+                class: class.map(str::to_string),
+                ..self.totals(|f| f.class.as_deref() == class)
+            })
+            .collect();
+        totals.sort_by(|a, b| {
+            b.replaced
+                .cmp(&a.replaced)
+                .then_with(|| a.class.cmp(&b.class))
+        });
+        self.classes = totals;
+    }
+
+    /// The totals of the families `keep` accepts, with no class.
+    pub fn totals(&self, keep: impl Fn(&Family) -> bool) -> Totals {
+        let kept = || self.families().filter(|f| keep(f));
+        Totals {
+            class: None,
+            pieces: (self.pieces.iter())
+                .filter(|p| p.families.iter().any(&keep))
+                .count(),
+            families: kept().count(),
+            copies: kept().map(|f| f.copies.len()).sum(),
+            files: distinct_files(kept().flat_map(|f| &f.copies)),
+            replaced: kept().map(Family::replaced).sum(),
+            shared: kept().filter(|f| !f.shared().is_empty()).count(),
+            edited: kept().filter(|f| !f.changes.is_empty()).count(),
         }
     }
 
@@ -711,6 +788,7 @@ fn build<'a>(
                 changes: Vec::new(),
                 adding: Vec::new(),
                 replacing: Vec::new(),
+                class: None,
             },
             indices,
         ));
@@ -761,6 +839,7 @@ fn build<'a>(
         pieces: pieces.into_iter().map(|(piece, _)| piece).collect(),
         error: None,
         changes: Vec::new(),
+        classes: Vec::new(),
     };
     let map = Map {
         files,
@@ -1277,6 +1356,50 @@ mod tests {
     use crate::repo::testing::{commit, git, write};
 
     #[test]
+    fn a_family_has_the_kind_of_end_point_most_of_its_copies_are_in() {
+        let copy = |file: &str, endpoint: bool| CodeCopy {
+            file: file.into(),
+            item: "f".into(),
+            start: 1,
+            end: 10,
+            tokens: 50,
+            similarity: 1.0,
+            endpoint: endpoint.then(|| file.to_string()),
+        };
+        let family = |copies: Vec<CodeCopy>| Family {
+            copies,
+            changes: Vec::new(),
+            adding: Vec::new(),
+            replacing: Vec::new(),
+            class: None,
+        };
+        let mut repeats = Repeats {
+            pieces: vec![Piece {
+                name: "f".into(),
+                families: vec![
+                    // Its shared version is outside every end point, and
+                    // doesn't count.
+                    family(vec![
+                        copy("nn/f.rs", false),
+                        copy("models/a.rs", true),
+                        copy("models/b.rs", true),
+                        copy("backends/c.rs", true),
+                    ]),
+                    family(vec![copy("core/a.rs", false), copy("core/b.rs", false)]),
+                ],
+            }],
+            ..Default::default()
+        };
+        repeats.classify(|file| file.split_once('/').map(|(kind, _)| kind.to_string()));
+        let classes: Vec<Option<&str>> = (repeats.families()).map(|f| f.class.as_deref()).collect();
+        assert_eq!(classes, [Some("models"), None]);
+        let totals: Vec<(Option<&str>, usize, usize, usize, usize)> = (repeats.classes.iter())
+            .map(|t| (t.class.as_deref(), t.pieces, t.families, t.copies, t.files))
+            .collect();
+        assert_eq!(totals, [(Some("models"), 1, 1, 4, 4), (None, 1, 1, 2, 2)]);
+    }
+
+    #[test]
     fn copies_added_and_replaced_count_in_the_family_of_the_copy_they_name() {
         let copy = |file: &str, start: usize| CodeCopy {
             file: format!("models/{file}"),
@@ -1292,6 +1415,7 @@ mod tests {
             changes: Vec::new(),
             adding: Vec::new(),
             replacing: Vec::new(),
+            class: None,
         };
         // a.rs has two `Foo::new`, behind different features, in two
         // families with the same name and the same number of copies.

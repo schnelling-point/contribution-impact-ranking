@@ -397,6 +397,22 @@ pub fn text(report: &Report) -> String {
             repeats.replaced()
         ),
     );
+    if repeats.classes.len() > 1 {
+        let classes: Vec<String> = (repeats.classes.iter())
+            .map(|totals| {
+                format!(
+                    "{} {} pieces, {} families of {} copies in {} files, {} lines",
+                    totals.class.as_deref().unwrap_or("outside every end point"),
+                    totals.pieces,
+                    totals.families,
+                    totals.copies,
+                    totals.files,
+                    totals.replaced
+                )
+            })
+            .collect();
+        line(&mut out, &format!("  by end point: {}", classes.join("; ")));
+    }
     for piece in repeats.pieces.iter().take(10) {
         let families: Vec<String> = piece
             .families

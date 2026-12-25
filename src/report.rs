@@ -1239,6 +1239,11 @@ impl Report {
                         .get(&number)
                         .is_some_and(|item| item.state == ItemState::Open)
                 });
+                repeats.classify(|file| {
+                    classifier
+                        .endpoint_of(file)
+                        .map(|(kind, _)| kind.to_string())
+                });
                 repeats
             },
             graph,

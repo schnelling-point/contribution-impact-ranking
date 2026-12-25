@@ -28,7 +28,7 @@ use crate::fixes::How;
 use crate::fork::{BuildBreak, BuiltPlan};
 use crate::manifest::Landing;
 use crate::order::Lane;
-use crate::repeats::{self, Added, CodeCopy, Family};
+use crate::repeats::{self, Added, CodeCopy, Family, Piece, Repeats, Totals};
 use crate::scores::Tier;
 use crate::severity::Severity;
 use crate::together::{self as plans, Plan};
@@ -791,8 +791,7 @@ fn summary(out: &mut String, report: &Report) {
          requests</li>\n\
          <li><a href=\"#stacks\">{} in {} series</a>; <a href=\"#duplicates\">{} in {}</a>; \
          {}, among {} compared</li>\n\
-         <li><a href=\"#repeats\">{}</a> in {}, which would replace {}; open pull requests \
-         edit {}</li>\n\
+         <li>{}</li>\n\
          <li>End points: {}</li>\n</ul>",
         lanes.join(", "),
         tiers.join(", "),
@@ -826,28 +825,119 @@ fn summary(out: &mut String, report: &Report) {
         counted(report.clusters.len(), "cluster"),
         counted(report.overlaps.len(), "overlapping pair"),
         counted(report.compared, "pull request"),
-        counted_as(
-            report.repeats.pieces.len(),
-            "piece of repeated code",
-            "pieces of repeated code"
-        ),
-        counted_as(
-            report.repeats.families().count(),
-            "family of copies",
-            "families of copies"
-        ),
-        counted(report.repeats.replaced(), "line"),
-        counted_as(
-            report
-                .repeats
-                .families()
-                .filter(|f| !f.changes.is_empty())
-                .count(),
-            "family",
-            "families"
-        ),
+        by_class(&report.repeats, |totals, class| {
+            format!(
+                "<a href=\"#repeats\">{}</a>{}, which would replace {}; open pull requests edit {}",
+                counted_as(
+                    totals.pieces,
+                    "piece of repeated code",
+                    "pieces of repeated code"
+                ),
+                match class {
+                    Some(class) => format!(
+                        " {}: {}",
+                        within(class),
+                        counted_as(totals.families, "family of copies", "families of copies")
+                    ),
+                    None => format!(
+                        " in {}",
+                        counted_as(totals.families, "family of copies", "families of copies")
+                    ),
+                },
+                counted(totals.replaced, "line"),
+                counted_as(totals.edited, "family", "families")
+            )
+        }),
         endpoints.join(", ")
     );
+}
+
+/// A piece's note: `7 families, 68 copies in 39 files; one shared version
+/// per family would replace 995 lines.`, and what open pull requests do to
+/// its copies.
+fn piece_note(piece: &Piece) -> String {
+    format!(
+        "{}, {} copies in {}; one shared version per family would replace {} lines.{}",
+        counted_as(piece.families.len(), "family", "families"),
+        piece.copies(),
+        counted(piece.files(), "file"),
+        piece.replaced(),
+        match describe_piece_copying(piece) {
+            Some(copying) => format!(" {copying}."),
+            None => String::new(),
+        }
+    )
+}
+
+/// The key a class has in the page's filter of repeated code: its kind of
+/// end point, or `(outside)` for families with no copy in one. Kinds are
+/// TOML keys, which can't contain parentheses unless quoted.
+fn class_key(class: Option<&str>) -> &str {
+    class.unwrap_or("(outside)")
+}
+
+/// A class of repeated code: `models`, `outside every end point`.
+fn class_name(class: Option<&str>) -> String {
+    match class {
+        Some(kind) => esc(kind),
+        None => "outside every end point".to_string(),
+    }
+}
+
+/// Where a class of repeated code is: `in models`, `outside every end
+/// point`.
+fn within(class: Option<&str>) -> String {
+    match class {
+        Some(_) => format!("in {}", class_name(class)),
+        None => class_name(class),
+    }
+}
+
+/// The filter of end points on the repeated-code tab: all of the code, or
+/// one class, each with its number of families. Nothing when there are
+/// fewer than two classes.
+fn pick_class(repeats: &Repeats) -> String {
+    if repeats.classes.len() < 2 {
+        return String::new();
+    }
+    let options: String = (repeats.classes.iter())
+        .map(|totals| {
+            let class = totals.class.as_deref();
+            format!(
+                "<option value=\"{}\">{} ({})</option>",
+                esc(class_key(class)),
+                class_name(class),
+                counted_as(totals.families, "family", "families")
+            )
+        })
+        .collect();
+    format!(
+        "\n<p class=\"pick-class\"><label>End points: <select id=\"repeat-class\" \
+         autocomplete=\"off\"><option value=\"\">all ({})</option>{options}</select></label></p>",
+        counted_as(repeats.totals(|_| true).families, "family", "families")
+    )
+}
+
+/// `say` of all the repeated code, then of each class, each in a span the
+/// page's filter of repeated code shows when its class is chosen: the
+/// first when none is. Only the first when there are fewer than two
+/// classes, since there is nothing to choose.
+fn by_class(repeats: &Repeats, say: impl Fn(&Totals, Option<Option<&str>>) -> String) -> String {
+    let all = say(&repeats.totals(|_| true), None);
+    if repeats.classes.len() < 2 {
+        return all;
+    }
+    let mut out = format!("<span data-class-totals=\"\">{all}</span>");
+    for totals in &repeats.classes {
+        let class = totals.class.as_deref();
+        let _ = write!(
+            out,
+            "<span data-class-totals=\"{}\" class=\"off-class\">{}</span>",
+            esc(class_key(class)),
+            say(totals, Some(class))
+        );
+    }
+    out
 }
 
 /// The rows of the review order, for the page's script to draw: for each
@@ -2680,26 +2770,34 @@ fn repeats(out: &mut String, report: &Report) {
          name, and families are grouped by the type their items belong to, largest potential \
          saving first. A shared version is a copy outside the end points, which the others \
          could call. When a topic is selected, only the groups its pull requests edit, copy or \
-         replace are shown, each with all of its families.{unparsed}</p>\n<p class=\"note\">{} \
-         families containing {} copies in {}, out of {} items compared; one shared version per \
-         family would replace {} lines. {} families already have a shared version, and open pull \
-         requests edit {} families. Of the open pull requests, {} copies of repeated code, and \
-         {} <a href=\"#check-copies-code\">code from other files</a>.</p>",
+         replace are shown, each with all of its families. A family's end points are those its \
+         copies are in, such as models; the filter of end points shows only the families of \
+         one kind, and the counts for them.{unparsed}</p>\n<p class=\"note\">{} Of the open pull \
+         requests, {} copies of repeated code, and {} <a href=\"#check-copies-code\">code from \
+         other files</a>.</p>{}",
         repeats.pieces.len(),
         repeats.files,
         esc(&report.rev),
         percent(settings.similarity),
         settings.min_tokens,
-        repeats.families().count(),
-        repeats.families().map(|f| f.copies.len()).sum::<usize>(),
-        counted(repeats.copied_files(), "file"),
-        repeats.items,
-        repeats.replaced(),
-        repeats
-            .families()
-            .filter(|f| !f.shared().is_empty())
-            .count(),
-        repeats.families().filter(|f| !f.changes.is_empty()).count(),
+        by_class(repeats, |totals, class| {
+            format!(
+                "{}{} families containing {} copies in {}, out of {} items compared; one shared \
+                 version per family would replace {} lines. {} families already have a shared \
+                 version, and open pull requests edit {} families.",
+                match class {
+                    Some(class) => format!("{}, ", capitalized(&within(class))),
+                    None => String::new(),
+                },
+                totals.families,
+                totals.copies,
+                counted(totals.files, "file"),
+                repeats.items,
+                totals.replaced,
+                totals.shared,
+                totals.edited
+            )
+        }),
         match report.changes.iter().filter(|c| c.replaced > 0).count() {
             1 => "1 replaces".to_string(),
             n => format!("{n} replace"),
@@ -2713,6 +2811,7 @@ fn repeats(out: &mut String, report: &Report) {
             1 => "1 copies".to_string(),
             n => format!("{n} copy"),
         },
+        pick_class(repeats),
     );
     for piece in &repeats.pieces {
         // The open pull requests that edit, add or replace its copies.
@@ -2727,10 +2826,34 @@ fn repeats(out: &mut String, report: &Report) {
             .collect();
         changes.sort_unstable();
         changes.dedup();
+        // A piece with families of several classes has a note for each,
+        // which the filter of end points shows in place of the whole's.
+        let classes: BTreeSet<Option<&str>> =
+            piece.families.iter().map(|f| f.class.as_deref()).collect();
+        let note = if classes.len() < 2 {
+            piece_note(piece)
+        } else {
+            let mut note = format!("<span data-class-totals=\"\">{}</span>", piece_note(piece));
+            for class in classes {
+                let part = Piece {
+                    name: piece.name.clone(),
+                    families: (piece.families.iter())
+                        .filter(|f| f.class.as_deref() == class)
+                        .cloned()
+                        .collect(),
+                };
+                let _ = write!(
+                    note,
+                    "<span data-class-totals=\"{}\" class=\"off-class\">{}</span>",
+                    esc(class_key(class)),
+                    piece_note(&part)
+                );
+            }
+            note
+        };
         let _ = writeln!(
             out,
-            "<div class=\"entry\"{}>\n<h3 id=\"{}\">{}</h3>\n<p class=\"note\">{}, {} \
-             copies in {}; one shared version per family would replace {} lines.{}</p>\n\
+            "<div class=\"entry\"{}>\n<h3 id=\"{}\">{}</h3>\n<p class=\"note\">{note}</p>\n\
              <table class=\"repeats\">\n\
              <thead><tr><th scope=\"col\">Item</th><th scope=\"col\">Copies</th>\
              <th scope=\"col\">Lines each</th><th scope=\"col\">Replaced</th>\
@@ -2739,14 +2862,6 @@ fn repeats(out: &mut String, report: &Report) {
             change_topics(report, &changes),
             repeat_id(&piece.name),
             esc(&piece.name),
-            counted_as(piece.families.len(), "family", "families"),
-            piece.copies(),
-            counted(piece.files(), "file"),
-            piece.replaced(),
-            match describe_piece_copying(piece) {
-                Some(copying) => format!(" {copying}."),
-                None => String::new(),
-            }
         );
         for family in &piece.families {
             let others = family.other_names();
@@ -2810,9 +2925,10 @@ fn repeats(out: &mut String, report: &Report) {
             let editing = family_changes(family);
             let _ = writeln!(
                 out,
-                "<tr><td><code>{}</code>{also}<details><summary>The copies</summary><ul>{}</ul>\
-                 </details></td><td>{} in {}</td><td>{each}</td><td>{}</td><td>{shared}</td>\
-                 <td>{editing}</td></tr>",
+                "<tr data-class=\"{}\"><td><code>{}</code>{also}<details><summary>The copies\
+                 </summary><ul>{}</ul></details></td><td>{} in {}</td><td>{each}</td><td>{}</td>\
+                 <td>{shared}</td><td>{editing}</td></tr>",
+                esc(class_key(family.class.as_deref())),
                 esc(family.name()),
                 copies.join(""),
                 family.copies.len(),
@@ -3930,7 +4046,8 @@ table.issues td.issue { overflow: hidden; text-overflow: ellipsis; }
 table.issues td.issue small { color: var(--muted); }
 table.issues td.num time { color: var(--muted); font-variant-numeric: tabular-nums; }
 table.issues.close-only tbody tr:not([data-close]) { display: none; }
-p.only-close { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+.off-class { display: none; }
+p.only-close, p.pick-class { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 @media (max-width: 760px) {
   /* The two dates go, as the review table's radius and votes do, so the title keeps its room. */
   table.issues col.c-opened { width: 0; }

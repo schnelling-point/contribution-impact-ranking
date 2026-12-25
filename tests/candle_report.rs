@@ -22,7 +22,7 @@ use contribution_impact_ranking::order::{self, Lane};
 use contribution_impact_ranking::proposed::{self, Proposal};
 use contribution_impact_ranking::relations::{self, Related, Relation, Relations};
 use contribution_impact_ranking::repeats::{
-    ChangeCopies, Counted, Cut, FamilyRef, Repeats, Replaced,
+    ChangeCopies, Counted, Cut, FamilyRef, Repeats, Replaced, Totals,
 };
 use contribution_impact_ranking::repo::{Branch, BranchCommit, Tree, WorkClone};
 use contribution_impact_ranking::report::{
@@ -918,6 +918,57 @@ fn repeated_code_is_mapped_with_its_copies_and_the_pull_requests_editing_them() 
     assert_eq!(sizes, [30, 23, 5, 3, 3, 2, 2]);
     assert_eq!((rope.copies(), rope.files()), (68, 39));
     assert_eq!(repeats.copied_files(), 173);
+    // Each family has the kind of end point its copies are in, and the
+    // classes' totals add up to the whole: RoPE is in models, and most
+    // repeated code is.
+    assert!(
+        rope.families
+            .iter()
+            .all(|f| f.class.as_deref() == Some("models"))
+    );
+    let classes: Vec<(Option<&str>, usize, usize, usize, usize)> = (repeats.classes.iter())
+        .map(|t| {
+            (
+                t.class.as_deref(),
+                t.pieces,
+                t.families,
+                t.copies,
+                t.replaced,
+            )
+        })
+        .collect();
+    assert_eq!(
+        classes,
+        [
+            (Some("models"), 133, 313, 1103, 13955),
+            (None, 25, 26, 85, 1349),
+            (Some("backends"), 4, 5, 12, 139)
+        ]
+    );
+    let all = repeats.totals(|_| true);
+    assert_eq!(
+        (all.pieces, all.families, all.copies, all.replaced),
+        (162, 344, 1200, 15443)
+    );
+    let sum = |of: fn(&Totals) -> usize| repeats.classes.iter().map(of).sum::<usize>();
+    assert_eq!(
+        (
+            sum(|t| t.pieces),
+            sum(|t| t.families),
+            sum(|t| t.copies),
+            sum(|t| t.replaced),
+            sum(|t| t.shared),
+            sum(|t| t.edited)
+        ),
+        (
+            all.pieces,
+            all.families,
+            all.copies,
+            all.replaced,
+            all.shared,
+            all.edited
+        )
+    );
     // The open pull requests that add copies are kept beside those that
     // edit them: #3458 edits a copy of the constructor and adds one of each
     // method, and #3450 adds two copies of the apply method.
@@ -1046,6 +1097,56 @@ fn repeated_code_is_mapped_with_its_copies_and_the_pull_requests_editing_them() 
         "{piece}"
     );
     assert!(piece.contains("<th scope=\"col\">Open pull requests</th>"));
+    // Each family row has its class, and the tab can show one class, with
+    // its counts in place of those of all the code.
+    assert!(piece.contains("<tr data-class=\"models\"><td><code>RotaryEmbedding::new</code>"));
+    assert!(html.contains(
+        "<select id=\"repeat-class\" autocomplete=\"off\"><option value=\"\">all (344 \
+         families)</option><option value=\"models\">models (313 families)</option><option \
+         value=\"(outside)\">outside every end point (26 families)</option><option \
+         value=\"backends\">backends (5 families)</option></select>"
+    ));
+    assert!(html.contains(
+        "<p class=\"note\"><span data-class-totals=\"\">344 families containing 1200 copies in \
+         173 files, out of 3920 items compared;"
+    ));
+    assert!(html.contains(
+        "<span data-class-totals=\"models\" class=\"off-class\">In models, 313 families \
+         containing 1103 copies in 142 files, out of 3920 items compared; one shared version \
+         per family would replace 13955 lines. 5 families already have a shared version, and \
+         open pull requests edit 11 families.</span>"
+    ));
+    assert!(html.contains(
+        "<span data-class-totals=\"(outside)\" class=\"off-class\">Outside every end point, \
+         26 families"
+    ));
+    // A piece with families of two classes has a note for each, which the
+    // filter shows in place of the whole's. No piece of Candle's has, so
+    // one of RoPE's families is taken to be in a backend.
+    let (mut mixed, mixed_views) = self::views();
+    let rope = &mut mixed.repeats.pieces[3];
+    rope.families[6].class = Some("backends".into());
+    let lines = rope.families[6].replaced();
+    let whole = rope.replaced();
+    let html_mixed = report::html(&mixed, &mixed_views).unwrap();
+    let note = part(&html_mixed, "<h3 id=\"repeat-RotaryEmbedding\">");
+    assert!(note.contains(&format!(
+        "<p class=\"note\"><span data-class-totals=\"\">7 families, 68 copies in 39 files; one \
+         shared version per family would replace {whole} lines. 3 open pull requests add 6 \
+         copies.</span><span data-class-totals=\"backends\" class=\"off-class\">1 family, 2 \
+         copies in 2 files; one shared version per family would replace {lines} lines.</span>\
+         <span data-class-totals=\"models\" class=\"off-class\">6 families, 66 copies in "
+    )));
+    // A piece of one class has one note.
+    assert!(!piece.contains("<p class=\"note\"><span"));
+    // The overview's line has the same choice.
+    assert!(html.contains(
+        "<li><span data-class-totals=\"\"><a href=\"#repeats\">162 pieces of repeated code</a> \
+         in 344 families of copies, which would replace 15443 lines; open pull requests edit 13 \
+         families</span><span data-class-totals=\"models\" class=\"off-class\"><a \
+         href=\"#repeats\">133 pieces of repeated code</a> in models: 313 families of copies, \
+         which would replace 13955 lines; open pull requests edit 11 families</span>"
+    ));
     let half = part(&html, "<h3 id=\"repeat-rotate_half\">");
     let nn = format!(
         "<a href=\"https://github.com/huggingface/candle/blob/{}/candle-nn/src/rotary_emb.rs\
@@ -1073,6 +1174,11 @@ fn repeated_code_is_mapped_with_its_copies_and_the_pull_requests_editing_them() 
         rope.replaced()
     )));
     assert!(text.contains(" and 4 more; 3 open pull requests add 6 copies\n"));
+    assert!(text.contains(
+        "\n  by end point: models 133 pieces, 313 families of 1103 copies in 142 files, 13955 \
+         lines; outside every end point 25 pieces, 26 families of 85 copies in 23 files, 1349 \
+         lines; backends 4 pieces, 5 families of 12 copies in 8 files, 139 lines\n"
+    ));
     assert!(text.contains("       edits repeated code: RotaryEmbedding::new (30 copies)\n"));
 
     // Only open pull requests count as editing a family: once closed,
@@ -1517,9 +1623,10 @@ fn copies_replaced_raise_a_score_and_each_format_shows_them() {
          <code>RotaryEmbedding::new</code> in <code>candle-transformers/src/models/gemma2.rs</code> \
          cut from 20 lines to 3</li></ul></details>"
     ));
+    assert!(html.contains("open pull requests edit 13 families.</span>"));
     assert!(html.contains(
-        "open pull requests edit 13 families. Of the open pull requests, 1 replaces copies of \
-         repeated code, and 6 copy <a href=\"#check-copies-code\">code from other files</a>."
+        "</span> Of the open pull requests, 1 replaces copies of repeated code, and 6 copy \
+         <a href=\"#check-copies-code\">code from other files</a>.</p>"
     ));
     assert!(html.contains("<dt id=\"term-copies-replaced\">Copies replaced</dt>"));
     // The piece lists it among the pull requests that replace its copies.
