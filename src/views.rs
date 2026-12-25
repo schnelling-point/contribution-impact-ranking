@@ -1445,7 +1445,7 @@ fn code(classifier: &Classifier) -> Vec<CodeNode> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::report::Rules;
     use crate::scores::{Risk, Size, Votes};
@@ -1453,7 +1453,7 @@ mod tests {
     use jiff::Timestamp;
 
     /// A change in the standard lane at `rank`, with `votes`.
-    fn change(number: u64, rank: usize, votes: u64, tier: Tier) -> ChangeReport {
+    pub(crate) fn change(number: u64, rank: usize, votes: u64, tier: Tier) -> ChangeReport {
         ChangeReport {
             rungs: None,
             unwritten: None,
@@ -1507,6 +1507,7 @@ mod tests {
             bumps: Vec::new(),
             beyond_manifests: 0,
             checks: Vec::new(),
+            may_close: None,
         }
     }
 

@@ -21,7 +21,7 @@ use super::text::{
     describe_reasons, describe_shared, describe_stack, describe_too_large, describe_topics,
     describe_waiting, landings_once, review_time, short, why_duplicate,
 };
-use super::{BumpReport, BumpedDependency, ChangeReport, IssueReport, Report, numbered};
+use super::{BumpReport, BumpedDependency, ChangeReport, IssueReport, MayClose, Report, numbered};
 use crate::checks::{self, Check, LandedBump};
 use crate::conflicts::Conflict;
 use crate::fixes::How;
@@ -79,6 +79,7 @@ const TABS: &[(&str, &str)] = &[
     ("together", "Merge together"),
     ("reach", "Reach map"),
     ("unclaimed", "Unclaimed issues"),
+    ("may-close", "May close"),
     ("checks", "Checks"),
     ("graph", "Work graph"),
     ("duplicates", "Duplicates"),
@@ -135,6 +136,14 @@ pub fn html(report: &Report, views: &Views) -> Result<String> {
         ("stacks", report.series.len()),
         ("issues", report.issues.len()),
         ("unclaimed", report.unclaimed.len()),
+        (
+            "may-close",
+            report
+                .changes
+                .iter()
+                .filter(|c| c.may_close.is_some())
+                .count(),
+        ),
         ("dependencies", report.bumped.len()),
         ("repeats", report.repeats.pieces.len()),
     ]
@@ -181,6 +190,7 @@ pub fn html(report: &Report, views: &Views) -> Result<String> {
         ),
     );
     unclaimed(&mut out, report);
+    may_close(&mut out, report);
     principles(&mut out, report);
     view(
         &mut out,
@@ -446,15 +456,8 @@ fn overview(out: &mut String, report: &Report) {
 const NEXT: usize = 3;
 const ASK: usize = 3;
 
-/// The checks that suggest asking an author to split a pull request, and
-/// those that suggest it may be closed.
+/// The checks that suggest asking an author to split a pull request.
 const SPLIT: &[&str] = &["too-large", "edits-others"];
-const CLOSE: &[&str] = &[
-    "already-merged",
-    "bump-landed",
-    "duplicates",
-    "fixes-closed",
-];
 
 /// The overview's lists of whom to ask to split their work, and what may
 /// close, each with its first few in review order.
@@ -492,58 +495,24 @@ fn todo(out: &mut String, report: &Report) {
         "<p class=\"more\">All, with the evidence: <a href=\"#check-too-large\">too large</a>, \
          <a href=\"#check-edits-others\">adds an end point and edits others</a></p>\n</div>"
     );
-    let close = breaking(report, CLOSE);
+    let close = closing(report);
     let _ = writeln!(
         out,
-        "<div class=\"box\">\n<h3>May close {}</h3>\n<p class=\"hint\">Already on \
-         <code>{}</code>, bumping what it has, the same work as an earlier open one, or a \
-         fix for a closed issue.</p>",
-        tally(report, &close),
-        esc(&report.rev)
+        "<div class=\"box\">\n<h3>May close {}</h3>\n<p class=\"hint\">Done already, the same \
+         work as an earlier one, abandoned, or unrequested and left. A person decides.</p>",
+        tally(report, &close)
     );
     todo_list(out, report, &close, ASK, |change| {
-        let mut why = vec![format!(
-            "{} lane, place {}",
+        format!(
+            "{} lane, place {} \u{b7} {}",
             change.lane.name(),
-            change.rank
-        )];
-        for check in &change.checks {
-            match check {
-                Check::AlreadyMerged {} => {
-                    why.push(format!(
-                        "merges cleanly onto {} and changes nothing there",
-                        change.compared_with(&report.rev)
-                    ));
-                }
-                Check::BumpLanded { bumps, landings } => {
-                    why.push(describe_landed(bumps, landings));
-                }
-                Check::Duplicates { earlier } => {
-                    why.push(format!(
-                        "same work as {}, opened earlier",
-                        numbered(earlier)
-                    ));
-                }
-                Check::FixesClosed { issues } => {
-                    for issue in issues {
-                        why.push(format!(
-                            "fixes #{}, {}",
-                            issue.number,
-                            describe_closed(report, change.number, issue)
-                        ));
-                    }
-                }
-                _ => {}
-            }
-        }
-        why.join(" \u{b7} ")
+            change.rank,
+            closing_why(report, change)
+        )
     });
     let _ = writeln!(
         out,
-        "<p class=\"more\">All, with the evidence: <a href=\"#check-already-merged\">already \
-         merged</a>, <a href=\"#check-bump-landed\">bumps what the revision has</a>, \
-         <a href=\"#check-duplicates\">duplicates</a>, \
-         <a href=\"#check-fixes-closed\">fixes a closed issue</a></p>\n</div>"
+        "<p class=\"more\"><a href=\"#may-close\">All, by reason</a></p>\n</div>"
     );
     wanted(out, report);
 }
@@ -631,6 +600,159 @@ fn effective_lines(effective: f64) -> String {
     } else {
         counted(effective.round() as usize, "effective line")
     }
+}
+
+/// The reasons a pull request may close, strongest first, each with its
+/// heading and what it means.
+const CLOSING: &[(&str, &str, &str)] = &[
+    (
+        "superseded",
+        "Done already",
+        "Already on the revision, bumping what it already has, or fixing an issue that is \
+         closed.",
+    ),
+    (
+        "duplicate",
+        "The same work as an earlier one",
+        "Duplicates open pull requests opened before it; usually one in a cluster is kept.",
+    ),
+    (
+        "abandoned",
+        "Abandoned",
+        "Not a fix, quiet for a year or more, no longer merges onto the revision, and no \
+         votes.",
+    ),
+    (
+        "unrequested",
+        "Unrequested and left",
+        "Not a fix, no votes, no issue it fixes, and quiet for six months or more. Ask the \
+         author before closing; it may still be wanted.",
+    ),
+];
+
+/// The pull requests that may close, strongest reason first, then in
+/// review order.
+fn closing(report: &Report) -> Vec<u64> {
+    let strength = |c: &ChangeReport| {
+        let name = c.may_close.as_ref().map_or("", |m| m.name());
+        CLOSING.iter().position(|(n, _, _)| *n == name)
+    };
+    let mut changes: Vec<&ChangeReport> = (report.changes.iter())
+        .filter(|c| c.may_close.is_some())
+        .collect();
+    changes.sort_by_key(|c| (strength(c), c.lane, c.rank));
+    changes.iter().map(|c| c.number).collect()
+}
+
+/// Why `change` may close, in a few words with its evidence, as plain
+/// text.
+fn closing_why(report: &Report, change: &ChangeReport) -> String {
+    let quiet = |days: i64| match days / 365 {
+        0 => format!("quiet for {} months", days / 30),
+        1 => "quiet for a year".to_string(),
+        n => format!("quiet for {n} years"),
+    };
+    match &change.may_close {
+        None => String::new(),
+        Some(MayClose::Superseded { .. }) => {
+            let mut why = Vec::new();
+            for check in &change.checks {
+                match check {
+                    Check::AlreadyMerged {} => why.push(format!(
+                        "merges cleanly onto {} and changes nothing there",
+                        change.compared_with(&report.rev)
+                    )),
+                    Check::BumpLanded { bumps, landings } => {
+                        why.push(describe_landed(bumps, landings))
+                    }
+                    Check::FixesClosed { issues } => {
+                        for issue in issues {
+                            why.push(format!(
+                                "fixes #{}, {}",
+                                issue.number,
+                                describe_closed(report, change.number, issue)
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            why.join(" \u{b7} ")
+        }
+        Some(MayClose::Duplicate { earlier }) => {
+            format!("same work as {}, opened earlier", numbered(earlier))
+        }
+        Some(MayClose::Abandoned { quiet_days }) => format!(
+            "{}, conflicts with {}, no votes",
+            quiet(*quiet_days),
+            report.rev
+        ),
+        Some(MayClose::Unrequested { quiet_days }) => {
+            format!("{}, not a fix, no votes or issue", quiet(*quiet_days))
+        }
+    }
+}
+
+/// The tab of pull requests that may close, by reason.
+fn may_close(out: &mut String, report: &Report) {
+    let all = closing(report);
+    let _ = writeln!(
+        out,
+        "<section id=\"may-close\" class=\"tab\">\n<h2>Pull requests that may close: \
+         <span class=\"shown\">{}</span></h2>\n<p class=\"intro\">Open pull requests that look \
+         done, duplicated or left, each under the strongest reason that holds. A fix is never \
+         listed for being quiet or unrequested. This says where to look first; a person \
+         decides.</p>",
+        all.len()
+    );
+    for (name, heading, meaning) in CLOSING {
+        let numbers: Vec<u64> = (all.iter().copied())
+            .filter(|&n| {
+                report
+                    .change(n)
+                    .and_then(|c| c.may_close.as_ref())
+                    .is_some_and(|m| m.name() == *name)
+            })
+            .collect();
+        let _ = writeln!(
+            out,
+            "<section id=\"close-{name}\" class=\"part\">\n<h3>{heading}: {}</h3>\n\
+             <p class=\"note\">{meaning}</p>",
+            tally(report, &numbers)
+        );
+        let _ = writeln!(out, "<ul class=\"close-list\">");
+        for change in numbers.iter().filter_map(|n| report.change(*n)) {
+            let draft = if change.draft {
+                " <span class=\"tag\">draft</span>"
+            } else {
+                ""
+            };
+            let text = headline(
+                "pr",
+                change.number,
+                &change.title,
+                change.rungs.as_ref(),
+                change.unwritten,
+            );
+            let _ = writeln!(
+                out,
+                "<li{}><a class=\"title\" href=\"#pr-{}\">#{} {}</a>{draft}\
+                 <small>{} lane, place {} &#xb7; {}</small></li>",
+                change_topics(report, &[change.number]),
+                change.number,
+                change.number,
+                text,
+                change.lane.name(),
+                change.rank,
+                esc(&closing_why(report, change))
+            );
+        }
+        if numbers.is_empty() {
+            let _ = writeln!(out, "<li class=\"empty\">None.</li>");
+        }
+        let _ = writeln!(out, "</ul>\n</section>");
+    }
+    let _ = writeln!(out, "</section>");
 }
 
 /// The changes that break any of these checks, in review order.
@@ -3746,6 +3868,9 @@ fn help(out: &mut String, report: &Report) {
          <li data-tabs=\"unclaimed\"><b>Unclaimed.</b> Issues no open pull request claims, most \
          wanted first. <i>may close</i> marks one that may close without a change; a person \
          still decides.</li>\n\
+         <li data-tabs=\"may-close\"><b>May close.</b> Pull requests that look done, \
+         duplicated, abandoned, or unrequested and left, under the strongest reason. A fix is \
+         never listed for being quiet; a person decides.</li>\n\
          <li data-tabs=\"checks\"><b>Checks.</b> Things a contribution usually shouldn't do, \
          each with its evidence: a question for the author, or a reason to close.</li>\n\
          <li data-tabs=\"graph\"><b>Graph.</b> Solid arrows run from a base to what is stacked \
@@ -3792,11 +3917,12 @@ const ZOOMED: &str = "overview review issues unclaimed";
 fn term_tabs(id: &str) -> &'static str {
     match id {
         "lane" | "tier" => "overview review together",
-        "place" | "score" | "types" | "fixes" | "claims" | "votes" => "review",
+        "place" | "score" | "types" | "fixes" | "claims" => "review",
+        "votes" => "review may-close",
         "blast-radius" | "reach" => "review reach",
         "effective-lines" => "review together checks",
-        "checks" => "overview review checks",
-        "conflicts" => "review together dependencies",
+        "checks" => "overview review checks may-close",
+        "conflicts" => "review together dependencies may-close",
         "repeated-code" => "overview checks repeats",
         "copies-replaced" => "review repeats",
         "unclaimed" => "overview unclaimed",
@@ -4041,6 +4167,12 @@ a.term { color: inherit; text-decoration: underline dotted var(--faint); text-un
 .todo-list li .tag { float: right; margin-left: 6px; }
 .todo-list small { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .todo-list .empty { color: var(--muted); }
+.close-list { margin: 0 0 18px; padding: 0; list-style: none; }
+.close-list li { padding: 6px 0; border-top: 1px solid var(--line); }
+.close-list .title { color: var(--fg); font-weight: 500; }
+.close-list li .tag { margin-left: 6px; }
+.close-list small { display: block; color: var(--muted); font-size: 12.5px; }
+.close-list .empty { color: var(--muted); }
 p.more { margin: 4px 0 8px; font-size: 12.5px; }
 .side { padding-top: 4px; }
 .box { margin: 14px 0; padding: 4px 16px 6px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }

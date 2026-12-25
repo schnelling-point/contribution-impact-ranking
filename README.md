@@ -31,6 +31,11 @@ For each open pull request it works out:
   with no thumbs-up that is a question, has no comments, or was opened by
   an account that is gone is tagged "may close", with a toggle to see only
   those, so the backlog's dead weight is a quick pass.
+- **May close.** Open pull requests that look done already, the same work
+  as an earlier one, abandoned (not a fix, quiet a year, conflicting, no
+  votes), or
+  unrequested and left (not a fix, no votes or issue, quiet six months),
+  each under the strongest reason. A fix is never listed for being quiet.
 - **Review order.** Each pull request goes into a lane by a risk tier based
   on what it edits: fast, standard or careful, plus a waiting lane for drafts
   and blocked work. Within a lane,

@@ -522,6 +522,25 @@ These are what a comment on the pull request would tell its author, once
 a GitHub App can post one (stage 2 of the
 [GitHub integration](#github-integration)).
 
+### May close
+
+Some open pull requests are better closed than reviewed. Each is filed
+under the strongest of these reasons that holds, and the May close tab
+lists them by reason, in review order:
+
+- **Done already**: it breaks already merged, bumps what the revision has,
+  or fixes a closed issue.
+- **The same work as an earlier one**: it breaks duplicates.
+- **Abandoned**: not a fix, quiet for a year or more, conflicts with the
+  revision, and no votes, its own or through an issue.
+- **Unrequested and left**: not a fix, no votes, fixes no issue, and quiet
+  for six months or more.
+
+A fix is never listed for being quiet or unrequested: a bug fix waits on a
+reviewer, not on someone asking for it. The reason is `may_close` in
+`report.json` and the CSV. A person decides; the list says where to look
+first.
+
 ## The report page
 
 `report` writes `index.html`, `report.csv`, `unclaimed.csv` and
@@ -549,6 +568,7 @@ behind a button.
 | Merge together | A merge plan for each review lane and each topic with two or more pull requests, and how each built, if it was built |
 | Reach map | View 4 |
 | Unclaimed issues | Open issues that no open pull request fixes, the most wanted first, with what mentions them and what their titles are like |
+| May close | Open pull requests that look done, duplicated, abandoned, or unrequested and left, by reason (see [May close](#may-close)) |
 | Checks | Each check with the pull requests that break it, in review order |
 | Work graph | View 1 below |
 | Duplicates | View 2, and every cluster with its evidence |

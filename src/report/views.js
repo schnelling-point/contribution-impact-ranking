@@ -1961,7 +1961,7 @@
     } else if (box.matches('p')) {
       out.push([titled(box, m, t2), t2]);
     } else {
-      const li = el.closest('li');
+      const li = el.closest('.todo-list li');
       if (li) out.push([li.querySelector(':scope > small'), t1]);
     }
   }
@@ -1978,6 +1978,8 @@
   // three passes so the page is laid out once: what changes shape, then
   // what must be measured, then sizes.
   function applyZoom(z) {
+    // A tab the zoom doesn't reach shows its lines as written.
+    if (!ZOOMED.includes(state.tab)) return;
     const list = tabRungs();
     const resting = atRest(z);
     if (!resting && !inView) {
