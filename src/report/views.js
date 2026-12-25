@@ -1794,7 +1794,10 @@
     const lower = ladder ? ladder.line : el.textContent;
     const upper = ladder ? ladder.gist : lower;
     const anchors = ladder ? ladder.anchors : wordsOf(lower).map((w, i) => [i, i]);
-    m = { lower, upper, anchors, title: el.title || lower, measured: null, flight: null };
+    // A title marked as standing in for an unwritten line is itself the
+    // title as written; its tooltip is the reason, not a title.
+    const title = el.dataset.unwritten ? lower : el.title || lower;
+    m = { lower, upper, anchors, title, measured: null, flight: null };
     known.set(el, m);
     return m;
   }
