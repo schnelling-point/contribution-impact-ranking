@@ -217,6 +217,21 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # The page reads the committed ladders file as it is; this run can't
+      # ask a model, so an item opened or edited since the last `ladders`
+      # run shows its title, marked on the page. The table says how many,
+      # so a run of `ladders` can be made before the marks pile up.
+      - name: Count the written lines
+        continue-on-error: true
+        run: |
+          if [ -f "ladders/$SLUG.jsonl" ]; then
+            {
+              echo '```'
+              ./"$TOOL" ladders --target "$TARGET" --check
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
       # Adds the day's row to the history as it is on main now, which is
       # ahead of this run's commit when an older run is re-run. The history
       # job commits on top of that same commit of main, so its rebase keeps

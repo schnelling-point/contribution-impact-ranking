@@ -173,6 +173,9 @@ pub struct ChangeReport {
     /// Its written line and gist, when a current record exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rungs: Option<Rungs>,
+    /// Why it has no rungs, when the target's ladders file leaves a gap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unwritten: Option<Unwritten>,
     pub url: String,
     pub author: Option<String>,
     pub draft: bool,
@@ -395,6 +398,55 @@ fn rungs_of(current: &HashMap<u64, &Record>, number: u64) -> Option<Rungs> {
         .map(|record| Rungs::of(record))
 }
 
+/// Why an item shows its title though the page has written lines: a gap
+/// in the committed ladders file, which a run of `ladders` closes. The
+/// daily report cannot ask a model, so it reads that file as committed
+/// and marks each gap on the page instead of hiding it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unwritten {
+    /// No record, or one with no line: new since the last run.
+    Missing,
+    /// A record written from older text or under an older prompt.
+    Stale,
+}
+
+impl Unwritten {
+    /// Its name on the page, as `data-unwritten` and in the JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            Unwritten::Missing => "missing",
+            Unwritten::Stale => "stale",
+        }
+    }
+
+    /// Why the item shows its title, for its tooltip.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Unwritten::Missing => "No line written yet: new since the lines were last written",
+            Unwritten::Stale => "Its line is out of date: the item changed since it was written",
+        }
+    }
+}
+
+/// The gap an item without rungs has, if the target has a ladders file at
+/// all: with none, every item shows its title and none is marked.
+fn unwritten_of(
+    ladders: &Ladders,
+    current: &HashMap<u64, &Record>,
+    number: u64,
+) -> Option<Unwritten> {
+    if ladders.records.is_empty() || rungs_of(current, number).is_some() {
+        return None;
+    }
+    match ladders.records.get(&number) {
+        Some(record) if !current.contains_key(&number) && !record.line.trim().is_empty() => {
+            Some(Unwritten::Stale)
+        }
+        _ => Some(Unwritten::Missing),
+    }
+}
+
 /// Who wrote the rungs: for the help and the JSON, so a reader can weigh
 /// a model's text against the rest, which rules produce.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -407,10 +459,15 @@ pub struct Written {
     pub items: usize,
     /// How many open items there are.
     pub open: usize,
+    /// How many open items show their titles for want of a record.
+    pub missing: usize,
+    /// How many open items show their titles because their record is
+    /// stale.
+    pub stale: usize,
 }
 
 /// Who wrote the rungs of the open items, if any has them.
-fn written(current: &HashMap<u64, &Record>, items: &[Item]) -> Option<Written> {
+fn written(ladders: &Ladders, current: &HashMap<u64, &Record>, items: &[Item]) -> Option<Written> {
     let open: Vec<&Item> = items
         .iter()
         .filter(|i| i.state == ItemState::Open)
@@ -423,11 +480,18 @@ fn written(current: &HashMap<u64, &Record>, items: &[Item]) -> Option<Written> {
         return None;
     }
     let models: BTreeSet<&str> = records.iter().map(|r| r.model.as_str()).collect();
+    let gaps: Vec<Unwritten> = open
+        .iter()
+        .filter_map(|item| unwritten_of(ladders, current, item.number))
+        .collect();
+    let count = |kind: Unwritten| gaps.iter().filter(|&&g| g == kind).count();
     Some(Written {
         models: models.into_iter().map(String::from).collect(),
         prompt: summaries::PROMPT_VERSION.to_string(),
         items: records.len(),
         open: open.len(),
+        missing: count(Unwritten::Missing),
+        stale: count(Unwritten::Stale),
     })
 }
 
@@ -438,6 +502,9 @@ pub struct IssueReport {
     /// Its written line and gist, when a current record exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rungs: Option<Rungs>,
+    /// Why it has no rungs, when the target's ladders file leaves a gap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unwritten: Option<Unwritten>,
     pub url: String,
     pub votes: u64,
     /// The topics its own rules give it. It is also shown under the topics
@@ -458,6 +525,9 @@ pub struct UnclaimedIssue {
     /// Its written line and gist, when a current record exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rungs: Option<Rungs>,
+    /// Why it has no rungs, when the target's ladders file leaves a gap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unwritten: Option<Unwritten>,
     pub url: String,
     pub author: Option<String>,
     /// Thumbs-up on the issue.
@@ -955,6 +1025,7 @@ impl Report {
                 number: item.number,
                 title: item.title.clone(),
                 rungs: rungs_of(&current_rungs, item.number),
+                unwritten: unwritten_of(inputs.ladders, &current_rungs, item.number),
                 url: item.url.clone(),
                 author: item.author.clone(),
                 draft,
@@ -1092,6 +1163,7 @@ impl Report {
                     number,
                     title: issue.title.clone(),
                     rungs: rungs_of(&current_rungs, issue.number),
+                    unwritten: unwritten_of(inputs.ladders, &current_rungs, issue.number),
                     url: issue.url.clone(),
                     votes: issue.thumbs_up,
                     topics: topics_of_issue(number),
@@ -1166,6 +1238,7 @@ impl Report {
                     number: issue.number,
                     title: issue.title.clone(),
                     rungs: rungs_of(&current_rungs, issue.number),
+                    unwritten: unwritten_of(inputs.ladders, &current_rungs, issue.number),
                     url: issue.url.clone(),
                     author: issue.author.clone(),
                     votes: issue.thumbs_up,
@@ -1201,7 +1274,7 @@ impl Report {
             rev: inputs.rev.to_string(),
             commit: inputs.commit.to_string(),
             synced_at: inputs.synced_at,
-            written: written(&current_rungs, inputs.items),
+            written: written(inputs.ladders, &current_rungs, inputs.items),
             endpoints: classifier
                 .counts()
                 .into_iter()
@@ -1579,5 +1652,51 @@ mod tests {
             ]),
             ["b/Cargo.toml"]
         );
+    }
+
+    fn record(number: u64, line: &str) -> Record {
+        Record {
+            repo: "o/r".into(),
+            number,
+            kind: ItemKind::Issue,
+            text_sha: String::new(),
+            prompt: summaries::PROMPT_VERSION.into(),
+            model: "m".into(),
+            generated_at: String::new(),
+            line: line.into(),
+            gist: String::new(),
+            coverage: summaries::Coverage {
+                title: 1.0,
+                line: 1.0,
+            },
+            note: None,
+        }
+    }
+
+    #[test]
+    fn gaps_in_the_ladders_file_are_named() {
+        let mut ladders = Ladders::default();
+        for (number, line) in [(1, "A line"), (2, "An old line"), (3, "")] {
+            ladders.records.insert(number, record(number, line));
+        }
+        // 1 is current; 2 was written from other text; 3 has no line; 4
+        // has no record.
+        let current: HashMap<u64, &Record> = [(1, &ladders.records[&1]), (3, &ladders.records[&3])]
+            .into_iter()
+            .collect();
+        let gaps: Vec<_> = (1..=4)
+            .map(|n| unwritten_of(&ladders, &current, n))
+            .collect();
+        assert_eq!(
+            gaps,
+            [
+                None,
+                Some(Unwritten::Stale),
+                Some(Unwritten::Missing),
+                Some(Unwritten::Missing)
+            ]
+        );
+        // With no ladders file, no title is marked.
+        assert_eq!(unwritten_of(&Ladders::default(), &HashMap::new(), 4), None);
     }
 }

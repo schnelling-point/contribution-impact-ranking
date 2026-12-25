@@ -127,9 +127,12 @@ made from, the prompt version, the model, the time, `line`, `gist`, the
 two coverages and a note. An item is asked about again only when its
 text or the prompt version changed (`--force` asks anyway). The daily
 workflow reads the file as it reads the history; it generates nothing
-until the API transport exists, so an item that changed since the last
-local run keeps its old rungs until then, and an item without a record is
-shown with its deterministic rungs. `ladders --check` compares the file
+until the API transport exists. So an item opened since the last local
+run (missing) or changed since (stale) shows its title, and the page
+marks that title with an asterisk and the reason as its tooltip
+(`data-unwritten`); the help counts both, and the workflow's run summary
+prints `ladders --check`, so the gap is seen rather than silent. A target
+with no ladders file marks nothing. `ladders --check` compares the file
 with the snapshot and prints how many records are current, stale or
 missing and the deciles of the title's coverage into the line and the
 line's into the gist.
@@ -226,10 +229,10 @@ pull requests' in `views-data` and the issues' in `issue_ladders` there.
 
 ## Order of work
 
-Steps 1 to 4 exist as of 2026-12-24. Of step 5, the workflow needs no
-change: the report job runs from the checkout and reads the committed
-file by its default path, and `design.md` describes what exists. The API
-transport remains.
+Steps 1 to 4 exist as of 2026-12-24. Of step 5, the report job runs
+from the checkout and reads the committed file by its default path; since
+2026-12-25 the page marks the titles that stand in for a missing or stale
+line and the run summary counts them. The API transport remains.
 
 1. `crates/semantic-zoom` with tests and fixtures. No page change.
 2. `summaries`, the `ladders` command and the JSONL file, with a fake
