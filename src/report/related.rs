@@ -8,7 +8,7 @@ use super::text::{
 };
 use super::{Report, ascii};
 use crate::proposed;
-use crate::relations::{AskedChange, Related, RelatedChange, Relation};
+use crate::relations::{AskedChange, Consolidated, Related, RelatedChange, Relation};
 use crate::workgraph::FileItem;
 
 /// `related` as text: a few lines per change asked about, and two or more
@@ -131,6 +131,16 @@ fn tally(related: &[RelatedChange]) -> String {
             "fix the same issues",
         ),
         (
+            "consolidated-by",
+            "consolidates code it copies",
+            "consolidate code it copies",
+        ),
+        (
+            "consolidates",
+            "copies code it consolidates",
+            "copy code it consolidates",
+        ),
+        (
             "change-same-items",
             "changes the same items",
             "change the same items",
@@ -186,6 +196,18 @@ fn describe_relation(relation: &Relation, repo: &str) -> String {
             let issues: Vec<String> = issues.iter().map(|n| format!("#{n}")).collect();
             format!("also fixes {}", issues.join(", "))
         }
+        Relation::Consolidates { families } => {
+            format!(
+                "copies code this consolidates: {}",
+                describe_consolidated(families, "this", "it")
+            )
+        }
+        Relation::ConsolidatedBy { families } => {
+            format!(
+                "consolidates code this copies: {}",
+                describe_consolidated(families, "it", "this")
+            )
+        }
         Relation::ChangeSameItems { items } => {
             format!("also changes {}", describe_items(items))
         }
@@ -193,6 +215,45 @@ fn describe_relation(relation: &Relation, repo: &str) -> String {
             [] => format!("also bumps {name}, in other manifests"),
             manifests => format!("also bumps {name}, in {} too", some(manifests, 3)),
         },
+    }
+}
+
+/// The first three families one change consolidates and the other copies,
+/// and how many more, each with what each change does, naming the
+/// consolidating change `by` and the other `of`: `RotaryEmbedding::new
+/// (this replaces 7 of 30; it edits a copy and adds 2 copies)`.
+fn describe_consolidated(families: &[Consolidated], by: &str, of: &str) -> String {
+    let shown: Vec<String> = (families.iter().take(3))
+        .map(|f| {
+            let mut does = Vec::new();
+            if f.replaced > 0 {
+                does.push(format!("replaces {} of {}", f.replaced, f.copies));
+            }
+            match f.shared {
+                0 => {}
+                1 => does.push("adds a shared version".to_string()),
+                n => does.push(format!("adds {n} shared versions")),
+            }
+            let mut copies = Vec::new();
+            if f.edits {
+                copies.push("edits a copy".to_string());
+            }
+            match f.adds {
+                0 => {}
+                1 => copies.push("adds 1 copy".to_string()),
+                n => copies.push(format!("adds {n} copies")),
+            }
+            format!(
+                "{} ({by} {}; {of} {})",
+                f.family,
+                does.join(" and "),
+                copies.join(" and ")
+            )
+        })
+        .collect();
+    match families.len().saturating_sub(3) {
+        0 => shown.join(", "),
+        n => format!("{} and {n} more", shown.join(", ")),
     }
 }
 

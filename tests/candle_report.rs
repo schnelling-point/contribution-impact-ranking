@@ -22,7 +22,7 @@ use contribution_impact_ranking::order::{self, Lane};
 use contribution_impact_ranking::proposed::{self, Proposal};
 use contribution_impact_ranking::relations::{self, Related, Relation, Relations};
 use contribution_impact_ranking::repeats::{
-    ChangeCopies, Counted, Cut, FamilyRef, Repeats, Replaced, Totals,
+    Added, ChangeCopies, Counted, Cut, FamilyRef, Repeats, Replaced, Totals,
 };
 use contribution_impact_ranking::repo::{Branch, BranchCommit, Tree, WorkClone};
 use contribution_impact_ranking::report::{
@@ -1668,6 +1668,144 @@ fn copies_replaced_raise_a_score_and_each_format_shows_them() {
     let html = report::html(&unweighted, &views).unwrap();
     assert!(!row(&html, 3666).contains("copies replaced"));
     assert!(html.contains("x (1 + copies replaced)^0 / review hours."));
+}
+
+#[test]
+fn a_consolidation_relates_to_the_pull_requests_that_copy_its_code() {
+    // #3666 replaces two copies of RoPE's 30-copy constructor family, as in
+    // the test above, and #3668 adds a shared version of it in candle-nn,
+    // without touching a model.
+    let (report, views) = built_editing(&[], &candle_config(), |_, git| {
+        let family = (git.repeats.families())
+            .find(|f| f.name() == "RotaryEmbedding::new" && f.copies.len() == 30)
+            .unwrap();
+        let rope = FamilyRef {
+            piece: "RotaryEmbedding".into(),
+            name: family.name().to_string(),
+            copies: 30,
+            shared: Vec::new(),
+        };
+        let copy = |file: &str| {
+            (family.copies.iter())
+                .find(|c| c.file == format!("candle-transformers/src/models/{file}"))
+                .unwrap()
+                .clone()
+        };
+        let cut = |file: &str| {
+            let copy = copy(file);
+            Cut {
+                file: copy.file,
+                item: copy.item,
+                start: copy.start,
+                lines: 20,
+                left: 0,
+            }
+        };
+        let replaces = vec![Replaced {
+            family: rope.clone(),
+            cuts: vec![cut("gemma.rs"), cut("gemma2.rs")],
+            count: 2,
+        }];
+        let shared = Added {
+            file: "candle-nn/src/rotary_emb.rs".into(),
+            item: "RotaryEmbedding::new".into(),
+            start: 10,
+            end: 30,
+            like: copy("gemma.rs"),
+            family: Some(rope),
+            outside: true,
+        };
+        git.repeats.changes.extend([
+            ChangeCopies {
+                number: 3666,
+                adds: Vec::new(),
+                replaces,
+            },
+            ChangeCopies {
+                number: 3668,
+                adds: vec![shared],
+                replaces: Vec::new(),
+            },
+        ]);
+        git.repeats.changes.sort_by_key(|c| c.number);
+    });
+    let rope = &report.repeats.pieces[3].families[0];
+    assert_eq!(rope.changes, [3236, 3458, 3520]);
+    assert_eq!(
+        rope.sharing,
+        [Counted {
+            number: 3668,
+            count: 1
+        }]
+    );
+    // A shared version isn't one more copy.
+    assert!(rope.adding.iter().all(|c| c.number != 3668));
+
+    // Each consolidation relates to the pull requests that edit or add
+    // copies of the family, and they to it.
+    let relations = Relations::new(&report);
+    let consolidates = |a: u64, b: u64| -> Vec<(String, usize, usize, bool, usize)> {
+        (relations.between(a, b).iter())
+            .filter_map(|r| match r {
+                Relation::Consolidates { families } => Some(families),
+                _ => None,
+            })
+            .flatten()
+            .map(|f| (f.family.clone(), f.replaced, f.shared, f.edits, f.adds))
+            .collect()
+    };
+    let new = "RotaryEmbedding::new".to_string();
+    assert_eq!(consolidates(3666, 3458), [(new.clone(), 2, 0, true, 1)]);
+    assert_eq!(consolidates(3666, 4110), [(new.clone(), 2, 0, false, 1)]);
+    assert_eq!(consolidates(3668, 3236), [(new.clone(), 0, 1, true, 0)]);
+    // Two consolidations of one family don't consolidate each other.
+    assert!(consolidates(3666, 3668).is_empty());
+    assert!(consolidates(3668, 3666).is_empty());
+    assert!(
+        relations
+            .between(3458, 3666)
+            .iter()
+            .any(|r| matches!(r, Relation::ConsolidatedBy { .. }))
+    );
+    // #3668 shares no item with the model files it would absorb, so it
+    // relates to #3236 by this alone.
+    assert_eq!(
+        (relations.between(3668, 3236).iter())
+            .map(Relation::kind)
+            .collect::<Vec<_>>(),
+        ["consolidates"]
+    );
+
+    let text = report::related_text(&Related::new(&report, &relations, &[3666], None), &report);
+    assert!(
+        text.contains(
+            "\n      copies code this consolidates: RotaryEmbedding::new (this replaces 2 of 30; \
+             it edits a copy and adds 1 copy)\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains(" copy code it consolidates"), "{text}");
+    let text = report::related_text(&Related::new(&report, &relations, &[3236], None), &report);
+    assert!(
+        text.contains(
+            "\n      consolidates code this copies: RotaryEmbedding::new (it adds a shared \
+             version; this edits a copy)\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains(" consolidate code it copies"), "{text}");
+
+    // The family lists the shared version beside the other pull requests.
+    let html = report::html(&report, &views).unwrap();
+    let piece = part(&html, "<h3 id=\"repeat-RotaryEmbedding\">");
+    assert!(piece.contains(&format!(
+        "<div>replace 2 copies: {} (2)</div><div>add 1 shared version: {}</div>",
+        link(3666),
+        link(3668)
+    )));
+    assert!(piece.contains(
+        "3 open pull requests add 6 copies, 1 replaces 2 copies, and 1 adds 1 shared version.</p>"
+    ));
 }
 
 #[test]

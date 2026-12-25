@@ -20,7 +20,8 @@ For each open pull request it works out:
   doesn't change the order.
 - **Relations to other open work.** Duplicates, pull requests that edit the
   same functions or types, merge conflicts between open pull
-  requests, stacked series, and the issues each one fixes.
+  requests, stacked series, the issues each one fixes, and repeated code
+  that one replaces with a shared version while others edit or add copies.
 - **Unclaimed issues.** The open issues that no open pull request claims,
   the most wanted first, with the pull requests that mention them and the
   issues their titles are like. A pull request claims an issue by naming it

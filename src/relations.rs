@@ -1,7 +1,8 @@
 //! How open changes relate to one another, each relation with its evidence:
 //! one is stacked on the other, they look like the same work, they
-//! conflict, they fix the same issue, they change the same items, or they
-//! bump the same dependency. The report already has all of this; this
+//! conflict, they fix the same issue, one consolidates repeated code the
+//! other copies, they change the same items, or they bump the same
+//! dependency. The report already has all of this; this
 //! module arranges it by pair, so that `related` can answer "what open work
 //! touches this?" for a branch or a pull request, and a view such as a
 //! merge plan can show how several changes relate at once.
@@ -11,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::order::Lane;
+use crate::repeats::Counted;
 use crate::report::{ChangeReport, Report};
 use crate::severity::Severity;
 use crate::workgraph::{Evidence, FileItem};
@@ -32,6 +34,13 @@ pub enum Relation {
     Conflicts { files: Vec<String> },
     /// Both fix these issues.
     FixSameIssues { issues: Vec<u64> },
+    /// It replaces copies of these families of repeated code, or adds a
+    /// shared version of them, and the other edits or adds copies of them:
+    /// once it merges, the other's copies are ones it set out to remove.
+    Consolidates { families: Vec<Consolidated> },
+    /// The other consolidates these families, whose copies it edits or
+    /// adds: [`Relation::Consolidates`] from the other side.
+    ConsolidatedBy { families: Vec<Consolidated> },
     /// Both change these items, so merging one may make the other conflict.
     ChangeSameItems { items: Vec<FileItem> },
     /// Both bump this dependency. `manifests` lists the manifests where
@@ -53,6 +62,8 @@ impl Relation {
             Relation::Duplicates { .. } => "duplicates",
             Relation::Conflicts { .. } => "conflicts",
             Relation::FixSameIssues { .. } => "fix-same-issues",
+            Relation::Consolidates { .. } => "consolidates",
+            Relation::ConsolidatedBy { .. } => "consolidated-by",
             Relation::ChangeSameItems { .. } => "change-same-items",
             Relation::BumpSameDependency { .. } => "bump-same-dependency",
         }
@@ -66,10 +77,30 @@ impl Relation {
             Relation::Duplicates { .. } => 2,
             Relation::Conflicts { .. } => 3,
             Relation::FixSameIssues { .. } => 4,
-            Relation::ChangeSameItems { .. } => 5,
-            Relation::BumpSameDependency { .. } => 6,
+            Relation::Consolidates { .. } | Relation::ConsolidatedBy { .. } => 5,
+            Relation::ChangeSameItems { .. } => 6,
+            Relation::BumpSameDependency { .. } => 7,
         }
     }
+}
+
+/// A family of repeated code that one change consolidates and the other
+/// copies, with what each does to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Consolidated {
+    /// The family's piece and name, and its number of copies at the
+    /// revision.
+    pub piece: String,
+    pub family: String,
+    pub copies: usize,
+    /// How many of its copies the consolidating change replaces, and how
+    /// many shared versions of it it adds.
+    pub replaced: usize,
+    pub shared: usize,
+    /// Whether the other change edits one of its copies, and how many
+    /// copies of it it adds.
+    pub edits: bool,
+    pub adds: usize,
 }
 
 /// The relations among the open changes of a report, by ordered pair.
@@ -127,6 +158,51 @@ impl Relations {
         for (pair, mut issues) in issues {
             issues.sort_unstable();
             relations.both(pair, Relation::FixSameIssues { issues });
+        }
+        // Each family's consolidating changes, which replace its copies or
+        // add a shared version, with each change that edits or adds copies.
+        // A consolidating change edits the copies it cuts, which doesn't
+        // make it a copier of the family.
+        let mut consolidated: BTreeMap<(u64, u64), Vec<Consolidated>> = BTreeMap::new();
+        for piece in &report.repeats.pieces {
+            for family in &piece.families {
+                let count = |list: &[Counted], number: u64| {
+                    list.iter()
+                        .find(|c| c.number == number)
+                        .map_or(0, |c| c.count)
+                };
+                let consolidating: BTreeSet<u64> = (family.replacing.iter())
+                    .chain(&family.sharing)
+                    .map(|c| c.number)
+                    .collect();
+                let copying: BTreeSet<u64> = (family.changes.iter().copied())
+                    .chain(family.adding.iter().map(|c| c.number))
+                    .filter(|n| !consolidating.contains(n))
+                    .collect();
+                for &a in &consolidating {
+                    for &b in &copying {
+                        consolidated.entry((a, b)).or_default().push(Consolidated {
+                            piece: piece.name.clone(),
+                            family: family.name().to_string(),
+                            copies: family.copies.len(),
+                            replaced: count(&family.replacing, a),
+                            shared: count(&family.sharing, a),
+                            edits: family.changes.contains(&b),
+                            adds: count(&family.adding, b),
+                        });
+                    }
+                }
+            }
+        }
+        for ((a, b), families) in consolidated {
+            relations.add(
+                a,
+                b,
+                Relation::Consolidates {
+                    families: families.clone(),
+                },
+            );
+            relations.add(b, a, Relation::ConsolidatedBy { families });
         }
         for overlap in &report.overlaps {
             relations.both(

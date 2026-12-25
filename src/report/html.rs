@@ -2814,13 +2814,15 @@ fn repeats(out: &mut String, report: &Report) {
         pick_class(repeats),
     );
     for piece in &repeats.pieces {
-        // The open pull requests that edit, add or replace its copies.
+        // The open pull requests that edit, add or replace its copies, or
+        // add a shared version.
         let mut changes: Vec<u64> = piece
             .families
             .iter()
             .flat_map(|f| {
                 (f.changes.iter().copied())
                     .chain(f.adding.iter().map(|c| c.number))
+                    .chain(f.sharing.iter().map(|c| c.number))
                     .chain(f.replacing.iter().map(|c| c.number))
             })
             .collect();
@@ -2941,15 +2943,24 @@ fn repeats(out: &mut String, report: &Report) {
     let _ = writeln!(out, "</section>");
 }
 
-/// The open pull requests that edit a family's copies, add copies of it and
-/// replace them, each list labelled, with how many copies each adds or
-/// replaces when more than one: `add 3 copies: #12 (2), #15`.
+/// The open pull requests that edit a family's copies, add copies of it,
+/// replace them, and add a shared version of it, each list labelled, with
+/// how many each adds or replaces when more than one: `add 3 copies: #12
+/// (2), #15`.
 fn family_changes(family: &Family) -> String {
     let mut lists = Vec::new();
     if !family.changes.is_empty() {
         lists.push(format!("edit: {}", links(&family.changes)));
     }
-    for (verb, counted) in [("add", &family.adding), ("replace", &family.replacing)] {
+    for (verb, counted, noun) in [
+        ("add", &family.adding, ("copy", "copies")),
+        ("replace", &family.replacing, ("copy", "copies")),
+        (
+            "add",
+            &family.sharing,
+            ("shared version", "shared versions"),
+        ),
+    ] {
         if counted.is_empty() {
             continue;
         }
@@ -2962,7 +2973,7 @@ fn family_changes(family: &Family) -> String {
             .collect();
         lists.push(format!(
             "{verb} {}: {}",
-            counted_as(repeats::total(counted), "copy", "copies"),
+            counted_as(repeats::total(counted), noun.0, noun.1),
             each.join(", ")
         ));
     }
