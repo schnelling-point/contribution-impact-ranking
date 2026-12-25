@@ -246,6 +246,12 @@
         only.checked = false;
         only.dispatchEvent(new Event('change'));
       }
+      // Repeated code that the filter of end points hides: show all of it.
+      const pick = document.getElementById('repeat-class');
+      if (pick && pick.value !== '' && target.closest('.off-class')) {
+        pick.value = '';
+        pick.dispatchEvent(new Event('change'));
+      }
       // A term in the closed help: open it, since the contents of a closed
       // details element have no box to scroll to.
       for (let d = target.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
