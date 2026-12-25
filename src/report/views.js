@@ -1761,9 +1761,9 @@
   // the page: at 1 an item is its line, at 2 its gist (and, for a pull
   // request, why it is where it is; for an issue, its notes), at 3 its
   // facts too. Between two levels the lower text grows into the upper:
-  // the words the two share stay, the upper's own words open up between
-  // and around them from nothing, the lower's own close, and the text
-  // reflows as they do, so the box lengthens with it. Which words are
+  // the words the two share stay, the upper's own words open room between
+  // and around them and fade in, front to back, the lower's own close,
+  // and the text reflows as they do, so the box lengthens with it. Which words are
   // shared is decided in Rust (the anchors of a Ladder in src/views.rs).
   // Nothing is generated here. Everything a morph needs to measure is
   // measured once as it starts, so its frames only write. When the
@@ -1795,8 +1795,8 @@
     return null;
   }
   // What the zoom keeps of a rung element: its two texts, their words
-  // merged in order, and its title as written; while it morphs, a span
-  // for each word.
+  // merged in order, and its title as written; while it morphs, a box for
+  // each word and each box's full width.
   const known = new WeakMap();
   function rungOf(el) {
     let m = known.get(el);
@@ -1843,32 +1843,39 @@
     }
     return words;
   }
-  // A rung about to morph: a span per word, each holding the space after
-  // it, so a word that grows or shrinks takes its space along. The block
-  // wraps from the start, so its lines can grow. Writes only.
+  // A rung about to morph: a box per word, each holding the space after
+  // it, so a word that opens or closes takes its space along. The block
+  // wraps from the start, so its lines can grow. Writes only; the boxes'
+  // widths are read with the other rungs' (see applyZoom).
   function startFlight(el, m) {
     const last = m.words.length - 1;
-    const spans = m.words.map((w, k) => h('span', {}, w.text + (k < last ? ' ' : '')));
-    el.replaceChildren(...spans);
+    const boxes = m.words.map((w, k) => h('span', { class: 'z-word' }, w.text + (k < last ? '\u00a0' : '')));
+    el.replaceChildren(...boxes);
     el.parentElement.classList.add('z-wrap');
-    m.flight = { spans };
+    m.flight = { boxes, widths: null };
   }
   // One frame of a rung's morph at fraction t from its lower text to its
-  // upper: each added word grows from nothing to its full size and each
-  // dropped one shrinks away, fading as it goes, and the text reflows
-  // around them. A kept word the two texts write differently (a comma
-  // after it) changes halfway.
+  // upper. An added word first opens its room, unseen, so the kept words
+  // around it move apart to their places in the upper text, then fades
+  // in; the words open and fade in a wave from the front to the back, so
+  // the trailing words, where a gist mostly adds, come last. A dropped
+  // word does the same backwards. A kept word the two texts write
+  // differently (a comma after it) changes halfway.
   function morph(m, t) {
+    const { boxes, widths } = m.flight;
     const last = m.words.length - 1;
     m.words.forEach((w, k) => {
-      const span = m.flight.spans[k];
+      const box = boxes[k];
       if (w.kind === 'keep') {
-        if (w.upper !== w.text) span.textContent = (t < 0.5 ? w.text : w.upper) + (k < last ? ' ' : '');
+        if (w.upper !== w.text) box.textContent = (t < 0.5 ? w.text : w.upper) + (k < last ? '\u00a0' : '');
         return;
       }
       const f = w.kind === 'add' ? t : 1 - t;
-      span.style.fontSize = f.toFixed(3) + 'em';
-      span.style.opacity = f.toFixed(3);
+      const lag = 0.45 * (last ? k / last : 0);
+      const room = clamp01((f - lag) / 0.35);
+      const seen = clamp01((f - lag - 0.25) / 0.3);
+      box.style.maxWidth = (widths[k] * (1 - Math.pow(1 - room, 2))).toFixed(1) + 'px';
+      box.style.opacity = seen.toFixed(3);
     });
   }
   // A rung at rest, showing one text.
@@ -2004,6 +2011,10 @@
     }
     for (const el of rungs) {
       const m = known.get(el);
+      if (m.flight && !m.flight.widths) m.flight.widths = m.flight.boxes.map((b) => b.getBoundingClientRect().width);
+    }
+    for (const el of rungs) {
+      const m = known.get(el);
       if (m.flight) morph(m, t1);
     }
     for (const [el, t] of parts) grow(el, t);
@@ -2051,7 +2062,7 @@
   }
   function animateTo(target) {
     const from = state.z, dz = target - from, t0 = performance.now();
-    const span = still() ? 0 : 380 + 220 * Math.min(1, Math.abs(dz));
+    const span = still() ? 0 : 1500 * Math.max(0.4, Math.min(1, Math.abs(dz)));
     if (anim) cancelAnimationFrame(anim);
     clearTimeout(timer);
     heading = target;
