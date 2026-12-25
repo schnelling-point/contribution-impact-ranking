@@ -1,0 +1,51 @@
+[
+  {
+    "name": "nested phrase",
+    "short": "drink with Mark",
+    "long": "Had a drink with Mark and talked about a reunion.",
+    "anchors": [[0, 2], [1, 3], [2, 4]],
+    "coverage": 1.0
+  },
+  {
+    "name": "reordered words keep only one order",
+    "short": "KV cache growable",
+    "long": "a growable KV cache",
+    "anchors": [[0, 2], [1, 3]],
+    "coverage": 0.6666666666666666
+  },
+  {
+    "name": "function word stays in its gap",
+    "short": "the cache",
+    "long": "we flush the buffer and the cache",
+    "anchors": [[0, 5], [1, 6]],
+    "coverage": 1.0
+  },
+  {
+    "name": "nothing shared",
+    "short": "Metal buffer pool",
+    "long": "CPU matmul speedup",
+    "anchors": [],
+    "coverage": 0.0
+  },
+  {
+    "name": "function words only",
+    "short": "to be or not to be",
+    "long": "to be, or not to be, that is the question",
+    "anchors": [[0, 0], [1, 1], [2, 2], [3, 3], [4, 4], [5, 5]],
+    "coverage": 1.0
+  },
+  {
+    "name": "title into a description, partly",
+    "short": "Add backward pass to fused layer_norm",
+    "long": "candle_nn::ops::layer_norm used apply_op3_no_bwd, so loss.backward() silently returned no gradient; this adds the backward pass.",
+    "anchors": [[1, 12], [2, 13]],
+    "coverage": 0.4
+  },
+  {
+    "name": "punctuation and case",
+    "short": "Fix layer_norm backward",
+    "long": "fix: `layer_norm` Backward pass.",
+    "anchors": [[0, 0], [1, 1], [2, 2]],
+    "coverage": 1.0
+  }
+]

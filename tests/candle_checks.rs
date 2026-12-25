@@ -57,6 +57,7 @@ fn built_from(
         ..Default::default()
     };
     let report = Report::build(&Inputs {
+        ladders: &contribution_impact_ranking::summaries::Ladders::default(),
         repo: "huggingface/candle",
         rev: "upstream/main",
         commit: &git.rev,

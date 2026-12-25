@@ -1,0 +1,27 @@
+[package]
+name = "semantic-zoom"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+description = "Texts at several lengths, and the word alignment between adjacent lengths that lets a renderer morph one into the next."
+repository = "https://github.com/schnelling-point/contribution-impact-ranking"
+homepage = "https://github.com/schnelling-point/contribution-impact-ranking/tree/main/crates/semantic-zoom"
+readme = "README.md"
+keywords = ["text", "summary", "zoom", "alignment", "morph"]
+categories = ["text-processing", "visualization"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[features]
+serde = ["dep:serde"]
+cli = ["serde", "dep:serde_json"]
+
+[[bin]]
+name = "semantic-zoom"
+required-features = ["cli"]
+
+[dev-dependencies]
+serde_json = "1"

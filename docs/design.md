@@ -680,6 +680,28 @@ the target only ever becomes text in the page, never markup. Each view has
 a table or list for screen readers, and the page follows the system's dark
 mode.
 
+**Lines, gists and the zoom.** Every list shows each item by a one-line
+headline in place of its title, written by a model from the item's own
+title, description and commit headlines so that a column reads in one
+voice, with the title as written as the tooltip. Behind each line is a
+gist, one sentence that grows out of the line. The lists zoom through
+three levels, with Ctrl + scroll, a pinch, the - and = keys or the Zoom
+box in the bar: the line, the gist (with a pull request's why line and an
+issue's notes), and the facts (every row open, with the title as written).
+Between levels the words the two texts share slide to their new places and
+the rest fade; which words those are is computed in Rust by the
+`semantic-zoom` crate and carried in the page's data, and the level is
+kept in the URL as `z`. The lines and gists are the only text on the page
+a model wrote: the `ladders` command writes them through the
+`llm-labeling` runner into `ladders/<owner>-<name>.jsonl`, committed with
+the repository and keyed by a hash of the text they were made from and the
+prompt version, so an item is asked about again only when its text or the
+prompt changed. The report reads the file; the daily workflow generates
+nothing, and an item without a current record shows its title. The help
+names the model and how many items have lines, and `report.json` and the
+CSVs carry `line` and `gist`. The design and the measurements are in
+[semantic-zoom.md](semantic-zoom.md).
+
 ## Related pull requests (`related`)
 
 The report answers for the backlog as a whole. Someone about to open a pull
@@ -841,7 +863,10 @@ the backlog's history.
 
 ## Architecture
 
-One crate, split into modules:
+A workspace of two crates: the tool, and `crates/semantic-zoom`, the
+library the page's zoom is built on (words, the alignment of a shorter text
+into a longer one, and ladders of rungs), which knows nothing about GitHub
+and can be published on its own. The tool is split into modules:
 
 | Module | Responsibility |
 |---|---|
@@ -873,7 +898,8 @@ One crate, split into modules:
 | `together` | Merge plans: the most valuable set that merges cleanly, its order, what is left out and why, and what then needs a rebase |
 | `fork` | Building a plan's branch, bisecting failures, and the sandbox |
 | `report` | The report, built once, and its text, HTML, CSV and JSON forms |
-| `views` | What the page's views show and fold, for the whole backlog and for each topic |
+| `views` | What the page's views show and fold, for the whole backlog and for each topic, and each item's ladder with its anchors for the zoom |
+| `summaries` | The line and gist of each open item: the prompt, the `Generator` trait and the `llm-labeling` transport, the size checks and the second ask, and the committed JSONL file |
 | `project` | Projects board sync |
 | `history` | The daily counts, as a row of a CSV |
 | `site` | The targets the daily workflow runs, and the site that lists their reports |
@@ -889,6 +915,7 @@ The commands are listed in the [README](../README.md#commands).
 | Storage | `rusqlite` with bundled SQLite |
 | Git | The `git` CLI, for `patch-id`, rename detection, `merge-tree` and the built-in Rust diff driver. Spawning processes is the cost, so heads are listed with one `for-each-ref`, contents read with one `cat-file --batch`, and facts cached; `gix` if that stops being enough |
 | Rust code | `syn` and `toml`, reading files at the revision so nothing is built |
+| Written text | The `llm-labeling` runner (`claude -p`) behind a `Generator` trait, for the line and gist only, run locally and committed; the Anthropic API behind the same trait later, for the workflow |
 | Later | `scip` for rust-analyzer's index, `tree-sitter` for other languages, `axum` for stage 2 |
 
 ## Target config

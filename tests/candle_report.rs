@@ -152,6 +152,7 @@ fn built_merging_into(
         ..Default::default()
     };
     let report = Report::build(&Inputs {
+        ladders: &contribution_impact_ranking::summaries::Ladders::default(),
         repo: "huggingface/candle",
         rev: "upstream/main",
         commit: &git.rev,
@@ -356,7 +357,10 @@ fn issues_list_the_pull_requests_that_fix_them() {
     // right, with how the link between them was found.
     let problem = problem_of(&html, 344);
     assert!(
-        problem.contains("WebGPU support <small>37 thumbs-up</small></p>"),
+        problem.contains(
+            "<span class=\"rung\" data-issue=\"344\">WebGPU support</span> <small>37 \
+             thumbs-up</small></p>"
+        ),
         "{problem}"
     );
     let (left, right) = problem.split_once("<td class=\"fix\">").unwrap();
@@ -451,7 +455,7 @@ fn issues_with_no_fix_are_listed_most_wanted_first() {
     let mut lines = csv.split("\r\n");
     let header = fields(lines.next().unwrap());
     assert_eq!(&header[..3], ["number", "title", "url"]);
-    assert_eq!(header.len(), 15);
+    assert_eq!(header.len(), 17);
     let from_csv: Vec<Vec<String>> = lines.filter(|l| !l.is_empty()).map(fields).collect();
     assert!(from_csv.iter().all(|row| row.len() == header.len()));
     let csv_numbers: Vec<&str> = from_csv.iter().map(|row| row[0].as_str()).collect();
@@ -635,7 +639,10 @@ fn a_quiet_issue_with_no_thumbs_up_that_is_a_question_may_close() {
     let row = &row[..row.find("</tr>").unwrap()];
     // Its new title no longer matches the add-model rule.
     assert!(row.starts_with("<tr id=\"issue-2609\" data-topics=\"\" data-close=\"1\""));
-    assert!(row.contains("Any plan to support wav2vec2? <span class=\"tag\">may close</span><br>"));
+    assert!(row.contains(
+        "<span class=\"rung\" data-issue=\"2609\">Any plan to support wav2vec2?</span> \
+         <span class=\"tag\">may close</span><br>"
+    ));
     assert!(row.contains("may close: quiet for 2 years, a question, no thumbs-up or comments"));
     // The browser must not restore the box's state: the rows it hides are
     // only hidden once the script has seen it checked.
@@ -652,7 +659,9 @@ fn a_quiet_issue_with_no_thumbs_up_that_is_a_question_may_close() {
         [
             "749",
             "yes",
-            "quiet for 2 years, a question, no thumbs-up or comments"
+            "quiet for 2 years, a question, no thumbs-up or comments",
+            "",
+            "",
         ]
     );
 }
@@ -4460,11 +4469,11 @@ fn every_format_shows_a_fix_and_what_its_description_says() {
     let mut lines = csv.lines();
     assert!(lines.next().unwrap().ends_with(
         "fix_severity,fix_severity_from,claimed_speed,claimed_slower,claimed_unchanged,\
-         claimed_hardware,claimed_benchmark,claimed_tests"
+         claimed_hardware,claimed_benchmark,claimed_tests,line,gist"
     ));
     let row = lines.find(|line| line.contains(",3526,")).unwrap();
     assert!(
-        row.ends_with(",wrong-results,title,,no,no,,yes,yes"),
+        row.ends_with(",wrong-results,title,,no,no,,yes,yes,,"),
         "{row}"
     );
 
