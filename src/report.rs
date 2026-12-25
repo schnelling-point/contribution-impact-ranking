@@ -1359,7 +1359,9 @@ impl Report {
             reports.iter().any(|c| c.number == number) && gathered.current(number).is_some()
         });
 
-        for change in &mut reports {
+        // A pull request picked by number may be closed already, and then
+        // there is nothing to close.
+        for change in reports.iter_mut().filter(|c| is_open(c.number)) {
             change.may_close = change_may_close(change, now);
         }
         let mut report = Report {
