@@ -4116,6 +4116,7 @@ table.rows, table.issues, table.fixes, .todo-list { touch-action: pan-x pan-y; }
 td.pr .line.z-wrap, .todo-list .title.z-wrap { white-space: normal; text-overflow: clip; }
 .z-grow { display: block; overflow: hidden; box-sizing: border-box; }
 .z-hidden { display: none !important; }
+.z-word { display: inline-block; white-space: nowrap; overflow: hidden; vertical-align: top; }
 small.z-titled, .as-written small { color: var(--muted); font-size: 12.5px; }
 [data-unwritten]::after { content: '*'; color: var(--muted); margin-left: 1px; }
 .as-written { margin: 0 0 6px; }
