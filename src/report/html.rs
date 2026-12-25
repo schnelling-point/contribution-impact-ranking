@@ -17,9 +17,9 @@ use std::fmt::Write as _;
 use super::text::{
     compared_with, describe_also, describe_bump, describe_claims, describe_classes,
     describe_closed, describe_duplicate, describe_edits, describe_first, describe_fix,
-    describe_fixes, describe_hours, describe_landed, describe_radius, describe_reasons,
-    describe_shared, describe_stack, describe_too_large, describe_topics, describe_waiting,
-    landings_once, review_time, short, why_duplicate,
+    describe_fixes, describe_hours, describe_landed, describe_piece_copying, describe_radius,
+    describe_reasons, describe_shared, describe_stack, describe_too_large, describe_topics,
+    describe_waiting, landings_once, review_time, short, why_duplicate,
 };
 use super::{BumpReport, BumpedDependency, ChangeReport, IssueReport, Report, numbered};
 use crate::checks::{self, Check, LandedBump};
@@ -28,7 +28,7 @@ use crate::fixes::How;
 use crate::fork::{BuildBreak, BuiltPlan};
 use crate::manifest::Landing;
 use crate::order::Lane;
-use crate::repeats::{Added, CodeCopy};
+use crate::repeats::{self, Added, CodeCopy, Family};
 use crate::scores::Tier;
 use crate::severity::Severity;
 use crate::together::{self as plans, Plan};
@@ -2714,41 +2714,27 @@ fn repeats(out: &mut String, report: &Report) {
             n => format!("{n} copy"),
         },
     );
-    // The pull requests that copy or replace each piece's code.
-    let mut copying: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
-    for copies in &repeats.changes {
-        let pieces = (copies.adds.iter().filter_map(|a| a.family.as_ref()))
-            .chain(copies.replaces.iter().map(|r| &r.family));
-        for family in pieces {
-            copying
-                .entry(family.piece.as_str())
-                .or_default()
-                .push(copies.number);
-        }
-    }
     for piece in &repeats.pieces {
+        // The open pull requests that edit, add or replace its copies.
         let mut changes: Vec<u64> = piece
             .families
             .iter()
-            .flat_map(|f| f.changes.iter().copied())
-            .chain(
-                copying
-                    .get(piece.name.as_str())
-                    .into_iter()
-                    .flatten()
-                    .copied(),
-            )
+            .flat_map(|f| {
+                (f.changes.iter().copied())
+                    .chain(f.adding.iter().map(|c| c.number))
+                    .chain(f.replacing.iter().map(|c| c.number))
+            })
             .collect();
         changes.sort_unstable();
         changes.dedup();
         let _ = writeln!(
             out,
             "<div class=\"entry\"{}>\n<h3 id=\"{}\">{}</h3>\n<p class=\"note\">{}, {} \
-             copies in {}; one shared version per family would replace {} lines.</p>\n\
+             copies in {}; one shared version per family would replace {} lines.{}</p>\n\
              <table class=\"repeats\">\n\
              <thead><tr><th scope=\"col\">Item</th><th scope=\"col\">Copies</th>\
              <th scope=\"col\">Lines each</th><th scope=\"col\">Replaced</th>\
-             <th scope=\"col\">Shared version</th><th scope=\"col\">Pull requests editing it\
+             <th scope=\"col\">Shared version</th><th scope=\"col\">Open pull requests\
              </th></tr></thead>\n<tbody>",
             change_topics(report, &changes),
             repeat_id(&piece.name),
@@ -2756,7 +2742,11 @@ fn repeats(out: &mut String, report: &Report) {
             counted_as(piece.families.len(), "family", "families"),
             piece.copies(),
             counted(piece.files(), "file"),
-            piece.replaced()
+            piece.replaced(),
+            match describe_piece_copying(piece) {
+                Some(copying) => format!(" {copying}."),
+                None => String::new(),
+            }
         );
         for family in &piece.families {
             let others = family.other_names();
@@ -2817,11 +2807,7 @@ fn repeats(out: &mut String, report: &Report) {
             } else {
                 shared.join("<br>")
             };
-            let editing = if family.changes.is_empty() {
-                "none".to_string()
-            } else {
-                links(&family.changes)
-            };
+            let editing = family_changes(family);
             let _ = writeln!(
                 out,
                 "<tr><td><code>{}</code>{also}<details><summary>The copies</summary><ul>{}</ul>\
@@ -2837,6 +2823,40 @@ fn repeats(out: &mut String, report: &Report) {
         let _ = writeln!(out, "</tbody>\n</table>\n</div>");
     }
     let _ = writeln!(out, "</section>");
+}
+
+/// The open pull requests that edit a family's copies, add copies of it and
+/// replace them, each list labelled, with how many copies each adds or
+/// replaces when more than one: `add 3 copies: #12 (2), #15`.
+fn family_changes(family: &Family) -> String {
+    let mut lists = Vec::new();
+    if !family.changes.is_empty() {
+        lists.push(format!("edit: {}", links(&family.changes)));
+    }
+    for (verb, counted) in [("add", &family.adding), ("replace", &family.replacing)] {
+        if counted.is_empty() {
+            continue;
+        }
+        let each: Vec<String> = counted
+            .iter()
+            .map(|c| match c.count {
+                1 => link(c.number),
+                n => format!("{} ({n})", link(c.number)),
+            })
+            .collect();
+        lists.push(format!(
+            "{verb} {}: {}",
+            counted_as(repeats::total(counted), "copy", "copies"),
+            each.join(", ")
+        ));
+    }
+    if lists.is_empty() {
+        return "none".to_string();
+    }
+    lists
+        .iter()
+        .map(|list| format!("<div>{list}</div>"))
+        .collect()
 }
 
 /// A copy, linked to its lines on GitHub at the commit the report compares

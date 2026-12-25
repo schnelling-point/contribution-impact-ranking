@@ -12,7 +12,7 @@ use crate::config::{Rank, Waiting};
 use crate::fixes::How;
 use crate::manifest::Landing;
 use crate::order::Lane;
-use crate::repeats::Added;
+use crate::repeats::{self, Added, Counted, Piece};
 use crate::scores::{self, Reason, Risk, Size, Tier, Votes};
 use crate::severity::{Fixing, Found};
 use crate::workgraph::{Evidence, Stack};
@@ -411,12 +411,16 @@ pub fn text(report: &Report) -> String {
         line(
             &mut out,
             &format!(
-                "  {}: {} lines, {} copies in {} files; {}{more}",
+                "  {}: {} lines, {} copies in {} files; {}{more}{}",
                 piece.name,
                 piece.replaced(),
                 piece.copies(),
                 piece.files(),
-                families.join(", ")
+                families.join(", "),
+                match describe_piece_copying(piece) {
+                    Some(copying) => format!("; {copying}"),
+                    None => String::new(),
+                }
             ),
         );
     }
@@ -915,6 +919,42 @@ pub(super) fn describe_check(report: &Report, number: u64, check: &Check) -> Str
         } => describe_too_large(*effective, *hours, *one_review),
     };
     format!("{}: {evidence}", checks::title(check.name()))
+}
+
+/// What open pull requests do to a piece's copies besides editing them:
+/// `11 open pull requests add 23 copies, and 2 replace 16 copies`. `None`
+/// when they neither add nor replace any.
+pub(super) fn describe_piece_copying(piece: &Piece) -> Option<String> {
+    let tally = |of: fn(&repeats::Family) -> &[Counted]| {
+        let numbers: BTreeSet<u64> = (piece.families.iter())
+            .flat_map(|f| of(f).iter().map(|c| c.number))
+            .collect();
+        let copies: usize = piece.families.iter().map(|f| repeats::total(of(f))).sum();
+        (numbers.len(), copies)
+    };
+    let said: Vec<String> = [
+        (tally(|f| &f.adding), "adds", "add"),
+        (tally(|f| &f.replacing), "replaces", "replace"),
+    ]
+    .into_iter()
+    .filter(|&((_, copies), _, _)| copies > 0)
+    .enumerate()
+    .map(|(i, ((changes, copies), one, many))| {
+        // Only the first names what is counted: `2 replace 16 copies`.
+        let who = match (i, changes) {
+            (0, 1) => "1 open pull request".to_string(),
+            (0, n) => format!("{n} open pull requests"),
+            (_, n) => n.to_string(),
+        };
+        let verb = if changes == 1 { one } else { many };
+        let copies = match copies {
+            1 => "1 copy".to_string(),
+            n => format!("{n} copies"),
+        };
+        format!("{who} {verb} {copies}")
+    })
+    .collect();
+    (!said.is_empty()).then(|| said.join(", and "))
 }
 
 /// The first five items a change adds that copy existing code:

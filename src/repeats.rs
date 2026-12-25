@@ -198,6 +198,26 @@ pub struct Family {
     /// fills in for the report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<u64>,
+    /// The open changes that add copies of it, and how many each adds,
+    /// which [`Repeats::copied_by`] fills in for the report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adding: Vec<Counted>,
+    /// The open changes that replace copies of it, and how many each
+    /// replaces, which [`Repeats::copied_by`] fills in for the report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replacing: Vec<Counted>,
+}
+
+/// A change and how many copies of a family it adds or replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counted {
+    pub number: u64,
+    pub count: usize,
+}
+
+/// The total count of `counted`.
+pub fn total(counted: &[Counted]) -> usize {
+    counted.iter().map(|c| c.count).sum()
 }
 
 /// One copy: an item, where it is, and how similar it is to the others.
@@ -349,6 +369,69 @@ impl Repeats {
 }
 
 impl Repeats {
+    /// Sets each family's `adding` and `replacing` from what the changes
+    /// that `open` accepts add and replace (see [`ChangeCopies`]). An added
+    /// item belongs to the family of the copy it is like, and a replaced
+    /// copy to the family of the copy cut, both found by file and item at
+    /// the revision, since two families of a piece can share a name.
+    pub fn copied_by(&mut self, open: impl Fn(u64) -> bool) {
+        let mut at: HashMap<(&str, &str), (usize, usize)> = HashMap::new();
+        for (p, piece) in self.pieces.iter().enumerate() {
+            for (f, family) in piece.families.iter().enumerate() {
+                for copy in &family.copies {
+                    at.entry((copy.file.as_str(), copy.item.as_str()))
+                        .or_insert((p, f));
+                }
+            }
+        }
+        // A family a reference names, checked against its piece.
+        let family = |piece: &str, file: &str, item: &str| {
+            at.get(&(file, item))
+                .copied()
+                .filter(|&(p, _)| self.pieces[p].name == piece)
+        };
+        let mut adding: BTreeMap<(usize, usize), BTreeMap<u64, usize>> = BTreeMap::new();
+        let mut replacing: BTreeMap<(usize, usize), BTreeMap<u64, usize>> = BTreeMap::new();
+        for change in self.changes.iter().filter(|c| open(c.number)) {
+            for added in &change.adds {
+                let Some(of) = &added.family else { continue };
+                if let Some(at) = family(&of.piece, &added.like.file, &added.like.item) {
+                    *adding
+                        .entry(at)
+                        .or_default()
+                        .entry(change.number)
+                        .or_default() += 1;
+                }
+            }
+            for replaced in change.replaces.iter().filter(|r| r.count > 0) {
+                let at = replaced
+                    .cuts
+                    .iter()
+                    .find_map(|cut| family(&replaced.family.piece, &cut.file, &cut.item));
+                if let Some(at) = at {
+                    *replacing
+                        .entry(at)
+                        .or_default()
+                        .entry(change.number)
+                        .or_default() += replaced.count;
+                }
+            }
+        }
+        let counted = |counts: Option<&BTreeMap<u64, usize>>| -> Vec<Counted> {
+            counts
+                .into_iter()
+                .flatten()
+                .map(|(&number, &count)| Counted { number, count })
+                .collect()
+        };
+        for (p, piece) in self.pieces.iter_mut().enumerate() {
+            for (f, family) in piece.families.iter_mut().enumerate() {
+                family.adding = counted(adding.get(&(p, f)));
+                family.replacing = counted(replacing.get(&(p, f)));
+            }
+        }
+    }
+
     /// What change `number` does to the code compared, if anything.
     pub fn of(&self, number: u64) -> Option<&ChangeCopies> {
         self.changes.iter().find(|c| c.number == number)
@@ -618,6 +701,8 @@ fn build<'a>(
             Family {
                 copies,
                 changes: Vec::new(),
+                adding: Vec::new(),
+                replacing: Vec::new(),
             },
             indices,
         ));
