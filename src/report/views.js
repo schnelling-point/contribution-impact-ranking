@@ -2015,7 +2015,8 @@
   // z; the hash keeps the level. The row under the pointer, or the first
   // on screen, keeps its place while the list grows or shrinks around it.
   let anchorRow = null, anchorTop = 0;
-  let timer = null, anim = null, velocity = 0;
+  // `heading` is the level a running animation ends on.
+  let timer = null, anim = null, velocity = 0, heading = null;
   function anchor(x, y) {
     if (anchorRow) return;
     const at = x != null && document.elementFromPoint(x, y);
@@ -2032,6 +2033,7 @@
   function zoomTo(z, x, y) {
     if (anim) cancelAnimationFrame(anim);
     anim = null;
+    heading = null;
     anchor(x, y);
     velocity = z - state.z;
     state.z = clampZ(z);
@@ -2049,11 +2051,13 @@
   }
   function animateTo(target) {
     const from = state.z, dz = target - from, t0 = performance.now();
-    const span = still() ? 0 : 320 + 160 * Math.min(1, Math.abs(dz));
+    const span = still() ? 0 : 380 + 220 * Math.min(1, Math.abs(dz));
     if (anim) cancelAnimationFrame(anim);
-    // Moving at once and slowing into place, so a key answers straight
+    clearTimeout(timer);
+    heading = target;
+    // Moving at once and slowing into place, so a step answers straight
     // away and the growth still reads as one motion.
-    const ease = (k) => 1 - Math.pow(1 - k, 2.5);
+    const ease = (k) => 1 - Math.pow(1 - k, 2);
     const step = (now) => {
       const k = span ? Math.min(1, (now - t0) / span) : 1;
       state.z = k < 1 ? from + dz * ease(k) : target;
@@ -2064,6 +2068,7 @@
         return;
       }
       anim = null;
+      heading = null;
       anchorRow = null;
       inView = null;
       velocity = 0;
@@ -2089,6 +2094,15 @@
     if (!e.ctrlKey || !ZOOMED.includes(state.tab) || !e.target.closest(LISTS)) return;
     e.preventDefault();
     const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+    // A mouse wheel's notch is one large step: it moves one level, grown
+    // like a key's, and a notch during the growth moves on from where it
+    // is headed. A trackpad sends small steps, which z follows directly.
+    if (Math.abs(dy) >= 40) {
+      anchor(e.clientX, e.clientY);
+      const from = anim && heading != null ? heading : level();
+      animateTo(clampZ(from + (dy < 0 ? 1 : -1)));
+      return;
+    }
     zoomTo(state.z - dy / 100, e.clientX, e.clientY);
   }, { passive: false });
   let pinch = null;
