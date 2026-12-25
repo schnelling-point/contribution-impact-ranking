@@ -1444,20 +1444,35 @@ fn copies_replaced_raise_a_score_and_each_format_shows_them() {
         copies: 30,
         shared: Vec::new(),
     };
-    let cut = |file: &str, left| Cut {
-        file: format!("candle-transformers/src/models/{file}"),
-        item: "RotaryEmbedding::new".into(),
-        lines: 20,
-        left,
+    // A cut of the 30-copy family's copy in `file`, at its line.
+    let cut = |repeats: &Repeats, file: &str, left| {
+        let file = format!("candle-transformers/src/models/{file}");
+        let start = (repeats.families())
+            .filter(|f| f.name() == rope.name && f.copies.len() == rope.copies)
+            .flat_map(|f| &f.copies)
+            .find(|c| c.file == file)
+            .unwrap()
+            .start;
+        Cut {
+            file,
+            item: "RotaryEmbedding::new".into(),
+            start,
+            lines: 20,
+            left,
+        }
     };
     let replacing = |text: &str| {
         built_editing(&[], text, |_, git| {
+            let cuts = vec![
+                cut(&git.repeats, "gemma.rs", 0),
+                cut(&git.repeats, "gemma2.rs", 3),
+            ];
             git.repeats.changes.push(ChangeCopies {
                 number: 3666,
                 adds: Vec::new(),
                 replaces: vec![Replaced {
                     family: rope.clone(),
-                    cuts: vec![cut("gemma.rs", 0), cut("llama.rs", 3)],
+                    cuts,
                     count: 2,
                 }],
             });
@@ -1499,7 +1514,7 @@ fn copies_replaced_raise_a_score_and_each_format_shows_them() {
          code</summary><ul><li><a href=\"#repeat-RotaryEmbedding\"><code>RotaryEmbedding::new\
          </code></a>: 2 of 30 copies; <code>RotaryEmbedding::new</code> in \
          <code>candle-transformers/src/models/gemma.rs</code> removed, \
-         <code>RotaryEmbedding::new</code> in <code>candle-transformers/src/models/llama.rs</code> \
+         <code>RotaryEmbedding::new</code> in <code>candle-transformers/src/models/gemma2.rs</code> \
          cut from 20 lines to 3</li></ul></details>"
     ));
     assert!(html.contains(

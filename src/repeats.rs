@@ -128,9 +128,12 @@ pub struct Replaced {
 /// A copy that a change cuts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cut {
-    /// Where it is at the revision.
+    /// Where it is at the revision: its file, its item, and its first line,
+    /// which tells it from another item of the same name in the file.
     pub file: String,
     pub item: String,
+    #[serde(default)]
+    pub start: usize,
     /// Its number of lines at the change's base, and at its head (0 if the
     /// change removes it).
     pub lines: usize,
@@ -379,47 +382,30 @@ impl Repeats {
     /// copy to the family of the copy cut, both found by where the copy is
     /// at the revision, since two families of a piece can share a name.
     pub fn copied_by(&mut self, open: impl Fn(u64) -> bool) {
-        // Each copy's family, by file and item, with the copy's first line:
-        // a file can have two items with one name (two `Foo::new` behind
-        // different features), each in its own family.
-        let mut at: HashMap<(&str, &str), Vec<(usize, At)>> = HashMap::new();
+        // Each copy's family, by file, item and first line: a file can have
+        // two items with one name (two `Foo::new` behind different
+        // features), each in its own family.
+        let mut at: HashMap<(&str, &str, usize), At> = HashMap::new();
         for (p, piece) in self.pieces.iter().enumerate() {
             for (f, family) in piece.families.iter().enumerate() {
                 for copy in &family.copies {
-                    at.entry((copy.file.as_str(), copy.item.as_str()))
-                        .or_default()
-                        .push((copy.start, (p, f)));
+                    at.insert((copy.file.as_str(), copy.item.as_str(), copy.start), (p, f));
                 }
             }
         }
-        let in_piece = |piece: &str, file: &str, item: &str| -> Vec<(usize, At)> {
-            (at.get(&(file, item)).into_iter().flatten())
-                .filter(|(_, (p, _))| self.pieces[*p].name == piece)
-                .copied()
-                .collect()
-        };
-        // An added item's family: the one with the copy it is like.
-        let like = |of: &FamilyRef, copy: &CodeCopy| {
-            (in_piece(&of.piece, &copy.file, &copy.item).into_iter())
-                .find(|&(start, _)| start == copy.start)
-                .map(|(_, at)| at)
-        };
-        // A cut's family. A cut has no line, so when its file has two items
-        // with its name, the one the reference describes is chosen.
-        let cut = |of: &FamilyRef, cut: &Cut| {
-            let found = in_piece(&of.piece, &cut.file, &cut.item);
-            let described = |&&(_, (p, f)): &&(usize, At)| {
-                let family: &Family = &self.pieces[p].families[f];
-                family.name() == of.name && family.copies.len() == of.copies
-            };
-            (found.iter().find(described).or(found.first())).map(|&(_, at)| at)
+        // The family of the copy at `file`, `item` and `start`, in the piece
+        // `of` names: of the copy an added item is like, or of a copy cut.
+        let family = |of: &FamilyRef, file: &str, item: &str, start: usize| {
+            (at.get(&(file, item, start)).copied())
+                .filter(|&(p, _)| self.pieces[p].name == of.piece)
         };
         let mut adding: BTreeMap<At, BTreeMap<u64, usize>> = BTreeMap::new();
         let mut replacing: BTreeMap<At, BTreeMap<u64, usize>> = BTreeMap::new();
         for change in self.changes.iter().filter(|c| open(c.number)) {
             for added in &change.adds {
                 let Some(of) = &added.family else { continue };
-                if let Some(at) = like(of, &added.like) {
+                let like = &added.like;
+                if let Some(at) = family(of, &like.file, &like.item, like.start) {
                     *adding
                         .entry(at)
                         .or_default()
@@ -428,7 +414,8 @@ impl Repeats {
                 }
             }
             for replaced in change.replaces.iter().filter(|r| r.count > 0) {
-                let at = (replaced.cuts.iter()).find_map(|c| cut(&replaced.family, c));
+                let at = (replaced.cuts.iter())
+                    .find_map(|cut| family(&replaced.family, &cut.file, &cut.item, cut.start));
                 if let Some(at) = at {
                     *replacing
                         .entry(at)
@@ -1025,6 +1012,7 @@ impl Map<'_> {
                             Cut {
                                 file: self.files[self.units[u].0].0.clone(),
                                 item: item.clone(),
+                                start: self.units[u].1.start,
                                 lines: before,
                                 left: left.unwrap_or(0),
                             },
@@ -1305,10 +1293,10 @@ mod tests {
             adding: Vec::new(),
             replacing: Vec::new(),
         };
-        // a.rs has two `Foo::new`, behind different features, in different
-        // families with the same name.
+        // a.rs has two `Foo::new`, behind different features, in two
+        // families with the same name and the same number of copies.
         let first = family(vec![copy("a.rs", 1), copy("b.rs", 1)]);
-        let second = family(vec![copy("a.rs", 20), copy("c.rs", 1), copy("d.rs", 1)]);
+        let second = family(vec![copy("a.rs", 20), copy("c.rs", 1)]);
         let reference = |f: &Family| FamilyRef {
             piece: "Foo".into(),
             name: f.name().to_string(),
@@ -1328,16 +1316,19 @@ mod tests {
             added(copy("b.rs", 1), &first),
             added(copy("a.rs", 20), &second),
         );
-        let replaced = Replaced {
-            family: reference(&second),
+        // A cut of the copy in a.rs that starts at `start`.
+        let replaced = |start: usize, family: &Family| Replaced {
+            family: reference(family),
             cuts: vec![Cut {
                 file: "models/a.rs".into(),
                 item: "Foo::new".into(),
+                start,
                 lines: 10,
                 left: 2,
             }],
             count: 1,
         };
+        let (cut_first, cut_second) = (replaced(1, &first), replaced(20, &second));
         let mut repeats = Repeats {
             pieces: vec![Piece {
                 name: "Foo".into(),
@@ -1347,12 +1338,12 @@ mod tests {
                 ChangeCopies {
                     number: 1,
                     adds: vec![like_second.clone(), like_second],
-                    replaces: vec![replaced],
+                    replaces: vec![cut_second],
                 },
                 ChangeCopies {
                     number: 2,
                     adds: vec![like_first],
-                    replaces: Vec::new(),
+                    replaces: vec![cut_first],
                 },
             ],
             ..Default::default()
@@ -1368,7 +1359,13 @@ mod tests {
                 count: 1
             }]
         );
-        assert!(first.replacing.is_empty());
+        assert_eq!(
+            first.replacing,
+            [Counted {
+                number: 2,
+                count: 1
+            }]
+        );
         assert_eq!(
             second.adding,
             [Counted {
@@ -1786,6 +1783,7 @@ min_tokens = 30
             [Cut {
                 file: "models/b.rs".into(),
                 item: "rotate_half".into(),
+                start: 2,
                 lines: 7,
                 left: 3,
             }]
@@ -2253,6 +2251,7 @@ min_tokens = 30
             [Cut {
                 file: "models/b.rs".into(),
                 item: "rotate_half".into(),
+                start: 2,
                 lines: 7,
                 left: 3,
             }]
