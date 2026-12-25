@@ -111,6 +111,12 @@
   // What stands for a pull request or an issue: its written line when it
   // has one, else its title.
   const headline = (d) => (d.ladder && d.ladder.line) || d.title;
+  // The attributes of the span that shows a pull request's headline: the
+  // title as written as its tooltip, or, when the title stands in for a
+  // line not yet written, the mark and its reason.
+  const headlineAttrs = (d, attrs) => Object.assign(attrs, d.unwritten
+    ? { title: V.unwritten[d.unwritten], 'data-unwritten': d.unwritten }
+    : { title: d.title });
   const issueLine = (n, d) => (V.issue_ladders[n] && V.issue_ladders[n].line) || d.title;
   function short(text, max) {
     return text.length > max ? text.slice(0, max - 3) + '...' : text;
@@ -486,7 +492,7 @@
       return h('li', {
         role: 'option', id: 'found-' + n, 'aria-selected': String(i === active),
         onmousedown: (e) => { e.preventDefault(); pick(n); },
-      }, badge(d.tier), ' ', h('b', {}, '#' + n), ' ', h('span', { class: 'title', title: d.title }, headline(d)),
+      }, badge(d.tier), ' ', h('b', {}, '#' + n), ' ', h('span', headlineAttrs(d, { class: 'title' }), headline(d)),
       h('small', {}, d.lane + ' ' + d.rank));
     }));
     if (open && !hits.length) found.append(h('li', { class: 'none' }, 'No pull request matches.'));
@@ -675,7 +681,7 @@
       }, String(d.rank))),
       h('td', { class: 'pr' },
         h('div', { class: 'line' }, badge(d.tier), ' ', h('a', { href: d.url }, '#' + n), ' ',
-          h('span', { class: 'title rung', title: d.title, 'data-pr': n }, headline(d))),
+          h('span', headlineAttrs(d, { class: 'title rung', 'data-pr': n }), headline(d))),
         h('div', { class: 'why', title: r.why.join(' \u00b7 ') }, tags, r.why.join(' \u00b7 '))),
       h('td', { class: 'num time' }, r.time),
       h('td', { class: 'num radius', title: r.radius + ' of ' + R.of + ' ' + R.noun }, r.radius ? String(r.radius) : '-'),
@@ -1503,7 +1509,7 @@
     for (const reason of d.waiting || []) if (reason !== 'draft') meta.push(reason);
     const li = h('li', { role: 'treeitem', 'aria-selected': String(n === state.pr) },
       h('button', { type: 'button', class: 'row' + (n === state.pr ? ' selected' : ''), onclick: () => select(n) },
-        badge(d.tier), h('span', { class: 'strong' }, '#' + n), h('span', { class: 'title', title: d.title }, headline(d)),
+        badge(d.tier), h('span', { class: 'strong' }, '#' + n), h('span', headlineAttrs(d, { class: 'title' }), headline(d)),
         d.fixes.map((i) => h('span', { class: 'tag' }, 'fixes #' + i)),
         h('span', { class: 'meta' }, meta.join(', '))));
     if (node.children.length) li.append(h('ul', { role: 'group' }, treeChildren(node, 'pr-' + n)));
@@ -1788,7 +1794,10 @@
     const lower = ladder ? ladder.line : el.textContent;
     const upper = ladder ? ladder.gist : lower;
     const anchors = ladder ? ladder.anchors : wordsOf(lower).map((w, i) => [i, i]);
-    m = { lower, upper, anchors, title: el.title || lower, measured: null, flight: null };
+    // A title marked as standing in for an unwritten line is itself the
+    // title as written; its tooltip is the reason, not a title.
+    const title = el.dataset.unwritten ? lower : el.title || lower;
+    m = { lower, upper, anchors, title, measured: null, flight: null };
     known.set(el, m);
     return m;
   }

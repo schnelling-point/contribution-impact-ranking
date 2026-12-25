@@ -155,7 +155,8 @@ reports to GitHub Pages. For targets with a `[fork.sandbox]`, it also builds
 each lane's merge plan in a sandbox and shows the results on the page. The
 page's lines and gists come from `ladders/<owner>-<name>.jsonl`, written by
 a local `ladders` run and committed; the workflow reads the file and
-generates nothing.
+generates nothing, and the page marks each title that stands in for a line
+not yet written, so a run of `ladders` is due when marks appear.
 
 ## Why
 

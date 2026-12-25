@@ -20,7 +20,7 @@ use crate::model::{Item, ItemKind};
 use crate::order::Lane;
 #[cfg(test)]
 use crate::report::Tally;
-use crate::report::{ChangeReport, IssueReport, Report, Rungs, TouchedEndPoints};
+use crate::report::{ChangeReport, IssueReport, Report, Rungs, TouchedEndPoints, Unwritten};
 use crate::scores::Tier;
 
 /// How many nodes the folded work graph shows: about one screen.
@@ -48,6 +48,8 @@ pub struct Views {
     /// number: the issues with a fix and the unclaimed ones. The page's
     /// tables carry only the line; the zoom reads the rest from here.
     pub issue_ladders: BTreeMap<u64, Ladder>,
+    /// The tooltip of each kind of gap a PR's `unwritten` names.
+    pub unwritten: BTreeMap<&'static str, &'static str>,
     /// How many PRs are in each lane, reported or not.
     pub lanes: BTreeMap<Lane, usize>,
     pub graph: Graph,
@@ -129,6 +131,10 @@ impl Views {
             issue_ladders: (report.issues.iter().map(|i| (i.number, &i.rungs)))
                 .chain(report.unclaimed.iter().map(|i| (i.number, &i.rungs)))
                 .filter_map(|(number, rungs)| Some((number, Ladder::of(rungs.as_ref()?))))
+                .collect(),
+            unwritten: [Unwritten::Missing, Unwritten::Stale]
+                .into_iter()
+                .map(|gap| (gap.name(), gap.reason()))
                 .collect(),
             lanes: lanes(report),
             graph: graph(report),
@@ -229,6 +235,9 @@ pub struct Pr {
     /// the two.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ladder: Option<Ladder>,
+    /// Why it shows its title, when the ladders file has a gap for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unwritten: Option<&'static str>,
     pub url: String,
     pub draft: bool,
     /// Why it waits, if it does: see [`ChangeReport::waiting`].
@@ -329,6 +338,7 @@ impl Pr {
         Pr {
             title: change.title.clone(),
             ladder: change.rungs.as_ref().map(Ladder::of),
+            unwritten: change.unwritten.map(Unwritten::name),
             url: change.url.clone(),
             draft: change.draft,
             waiting: change.waiting.clone(),
@@ -1446,6 +1456,7 @@ mod tests {
     fn change(number: u64, rank: usize, votes: u64, tier: Tier) -> ChangeReport {
         ChangeReport {
             rungs: None,
+            unwritten: None,
             number,
             title: format!("change {number}"),
             url: format!("https://github.com/o/r/pull/{number}"),
@@ -1953,6 +1964,7 @@ mod tests {
         let mut report = report(changes, stacks, Vec::new());
         report.issues = vec![crate::report::IssueReport {
             rungs: None,
+            unwritten: None,
             number: 9,
             title: "issue 9".into(),
             url: String::new(),
@@ -2033,6 +2045,7 @@ mod tests {
                 .map(|c| (c.number, Pr::of(c, &report, &BTreeSet::new())))
                 .collect(),
             issue_ladders: BTreeMap::new(),
+            unwritten: BTreeMap::new(),
             issues: BTreeMap::new(),
             unclaimed: 0,
             lanes: BTreeMap::new(),

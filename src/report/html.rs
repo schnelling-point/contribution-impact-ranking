@@ -594,7 +594,13 @@ fn wanted(out: &mut String, report: &Report) {
             why.push(format!("mentioned by {}", numbered(&issue.mentioned_by)));
         }
         let why = esc(&why.join(" \u{b7} "));
-        let text = headline("issue", issue.number, &issue.title, issue.rungs.as_ref());
+        let text = headline(
+            "issue",
+            issue.number,
+            &issue.title,
+            issue.rungs.as_ref(),
+            issue.unwritten,
+        );
         let _ = writeln!(
             out,
             "<li{}{hidden}><a class=\"title\" href=\"#issue-{}\">#{} {}</a>\
@@ -669,7 +675,13 @@ fn todo_list(
             ""
         };
         let why = esc(&why(change));
-        let text = headline("pr", change.number, &change.title, change.rungs.as_ref());
+        let text = headline(
+            "pr",
+            change.number,
+            &change.title,
+            change.rungs.as_ref(),
+            change.unwritten,
+        );
         let _ = writeln!(
             out,
             "<li{}{hidden}><a class=\"title\" href=\"#pr-{}\">#{} {}</a>{draft}\
@@ -1033,16 +1045,51 @@ fn rows(report: &Report) -> Rows<'_> {
 
 /// What the end points are called: the target's one kind (`areas`), or
 /// `end points` when it has several.
+/// The marked titles, for the help's line on written lines: the lines are
+/// written by a local run and committed, so the daily report can be ahead
+/// of them.
+fn gaps(w: &super::Written) -> String {
+    let mut parts = Vec::new();
+    if w.missing > 0 {
+        parts.push(format!("{} new since the lines were written", w.missing));
+    }
+    if w.stale > 0 {
+        parts.push(format!("{} changed since", w.stale));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(
+        ", and a title marked * stands in for a line still to be written ({})",
+        parts.join(", ")
+    )
+}
+
 /// What a list or table shows for an item: its written line when it has
 /// one, else its title, in a span the zoom finds by its kind and number
 /// (`data-pr` or `data-issue`), with the title as written as the tooltip
-/// when the line differs from it. Escaped markup.
-fn headline(kind: &str, number: u64, title: &str, rungs: Option<&super::Rungs>) -> String {
-    match rungs {
-        Some(r) if r.line != title => format!(
+/// when the line differs from it. A title shown for want of a line is
+/// marked (`data-unwritten`), with the reason as the tooltip. Escaped
+/// markup.
+fn headline(
+    kind: &str,
+    number: u64,
+    title: &str,
+    rungs: Option<&super::Rungs>,
+    unwritten: Option<super::Unwritten>,
+) -> String {
+    match (rungs, unwritten) {
+        (Some(r), _) if r.line != title => format!(
             "<span class=\"rung\" data-{kind}=\"{number}\" title=\"{}\">{}</span>",
             esc(title),
             esc(&r.line)
+        ),
+        (None, Some(gap)) => format!(
+            "<span class=\"rung\" data-{kind}=\"{number}\" data-unwritten=\"{}\" \
+             title=\"{}\">{}</span>",
+            gap.name(),
+            gap.reason(),
+            esc(title)
         ),
         _ => format!(
             "<span class=\"rung\" data-{kind}=\"{number}\">{}</span>",
@@ -2347,7 +2394,13 @@ fn issues(out: &mut String, report: &Report) {
             // Each issue is tagged with its own topics, so under a topic
             // filter a problem shows, and counts, only its issues of that
             // topic.
-            let text = headline("issue", issue.number, &issue.title, issue.rungs.as_ref());
+            let text = headline(
+                "issue",
+                issue.number,
+                &issue.title,
+                issue.rungs.as_ref(),
+                issue.unwritten,
+            );
             let _ = writeln!(
                 out,
                 "<p id=\"issue-{0}\"{3}><a href=\"{1}\">#{0}</a> {2} <small>{votes}</small></p>",
@@ -2576,7 +2629,13 @@ fn unclaimed(out: &mut String, report: &Report) {
         } else {
             " <span class=\"tag\">may close</span>"
         };
-        let text = headline("issue", issue.number, &issue.title, issue.rungs.as_ref());
+        let text = headline(
+            "issue",
+            issue.number,
+            &issue.title,
+            issue.rungs.as_ref(),
+            issue.unwritten,
+        );
         let _ = writeln!(
             out,
             "<tr id=\"issue-{0}\"{1}{close} data-order=\"{i}\" data-votes=\"{2}\" \
@@ -3653,12 +3712,13 @@ fn help(out: &mut String, report: &Report) {
         Some(w) => format!(
             "<li><b>Lines.</b> {} of the {} open items are shown by a one-line headline that a \
              model ({}) wrote from the item's own title and description, so that a column reads \
-             in one voice; hover for the title as written. The rest show their titles. These \
+             in one voice; hover for the title as written. The rest show their titles{}. These \
              lines and the one-sentence gists behind them are the only text on this page a model \
              wrote; everything else comes from rules.</li>\n",
             w.items,
             w.open,
-            esc(&w.models.join(", "))
+            esc(&w.models.join(", ")),
+            gaps(w)
         ),
         None => String::new(),
     };
@@ -3996,6 +4056,7 @@ td.pr .line.z-wrap, .todo-list .title.z-wrap { white-space: normal; text-overflo
 .z-grow { display: block; overflow: hidden; box-sizing: border-box; }
 .z-hidden { display: none !important; }
 small.z-titled, .as-written small { color: var(--muted); font-size: 12.5px; }
+[data-unwritten]::after { content: '*'; color: var(--muted); margin-left: 1px; }
 .as-written { margin: 0 0 6px; }
 #zoom { flex: none; }
 dl.facts { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 6px 14px; margin: 4px 0 0; }
