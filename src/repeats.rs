@@ -245,9 +245,7 @@ impl Family {
 
     /// The number of files its copies are in.
     pub fn files(&self) -> usize {
-        let mut files: Vec<&str> = self.copies.iter().map(|c| c.file.as_str()).collect();
-        files.dedup();
-        files.len()
+        distinct_files(self.copies.iter())
     }
 
     /// Its copies outside every end point, when some other copy is in one:
@@ -279,9 +277,26 @@ impl Piece {
         self.families.iter().map(Family::replaced).sum()
     }
 
+    /// The copies in all its families. A type's constructor and its
+    /// methods are separate items, so a type written in one file counts
+    /// once per family here; [`Piece::files`] counts the file once.
     pub fn copies(&self) -> usize {
         self.families.iter().map(|f| f.copies.len()).sum()
     }
+
+    /// The number of files its copies are in, each counted once however
+    /// many of its families have a copy there.
+    pub fn files(&self) -> usize {
+        distinct_files(self.families.iter().flat_map(|f| &f.copies))
+    }
+}
+
+/// The number of distinct files among `copies`.
+fn distinct_files<'a>(copies: impl Iterator<Item = &'a CodeCopy>) -> usize {
+    copies
+        .map(|c| c.file.as_str())
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 impl Repeats {
@@ -291,6 +306,12 @@ impl Repeats {
 
     pub fn replaced(&self) -> usize {
         self.pieces.iter().map(Piece::replaced).sum()
+    }
+
+    /// The number of files with a copy in some family, each counted once.
+    /// `files` is the number of files compared.
+    pub fn copied_files(&self) -> usize {
+        distinct_files(self.families().flat_map(|f| &f.copies))
     }
 
     /// Sets each family's `changes` to the changes in `facts` whose diffs
