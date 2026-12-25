@@ -472,23 +472,34 @@ fn written(ladders: &Ladders, current: &HashMap<u64, &Record>, items: &[Item]) -
         .iter()
         .filter(|i| i.state == ItemState::Open)
         .collect();
-    let records: Vec<&Record> = open
+    let shown: Vec<&Record> = open
         .iter()
-        .filter_map(|item| current.get(&item.number).copied())
+        .filter(|item| rungs_of(current, item.number).is_some())
+        .map(|item| current[&item.number])
         .collect();
-    if records.is_empty() {
-        return None;
-    }
-    let models: BTreeSet<&str> = records.iter().map(|r| r.model.as_str()).collect();
     let gaps: Vec<Unwritten> = open
         .iter()
         .filter_map(|item| unwritten_of(ladders, current, item.number))
         .collect();
+    if shown.is_empty() && gaps.is_empty() {
+        return None;
+    }
+    // When every record is stale, as after a new prompt version, the
+    // models named are those of the stale records, so the help still
+    // explains the marks.
+    let models: BTreeSet<&str> = if shown.is_empty() {
+        open.iter()
+            .filter_map(|item| ladders.records.get(&item.number))
+            .map(|r| r.model.as_str())
+            .collect()
+    } else {
+        shown.iter().map(|r| r.model.as_str()).collect()
+    };
     let count = |kind: Unwritten| gaps.iter().filter(|&&g| g == kind).count();
     Some(Written {
         models: models.into_iter().map(String::from).collect(),
         prompt: summaries::PROMPT_VERSION.to_string(),
-        items: records.len(),
+        items: shown.len(),
         open: open.len(),
         missing: count(Unwritten::Missing),
         stale: count(Unwritten::Stale),
