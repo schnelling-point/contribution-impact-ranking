@@ -98,7 +98,8 @@ pub fn html(report: &Report, views: &Views) -> Result<String> {
         out,
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>{repo} review order</title>\n<style>\n{STYLE}</style>\n</head>\n<body>\n"
+         <title>{repo} review order</title>\n<style>\n{STYLE}{}</style>\n</head>\n<body>\n",
+        help_style()
     );
     let mut facts = format!(
         "Compared with <code>{}</code> (<code>{}</code>)",
@@ -1043,9 +1044,7 @@ fn rows(report: &Report) -> Rows<'_> {
     }
 }
 
-/// What the end points are called: the target's one kind (`areas`), or
-/// `end points` when it has several.
-/// The marked titles, for the help's line on written lines: the lines are
+/// The marked titles, for the help's line on headlines: the lines are
 /// written by a local run and committed, so the daily report can be ahead
 /// of them.
 fn gaps(w: &super::Written) -> String {
@@ -1059,10 +1058,7 @@ fn gaps(w: &super::Written) -> String {
     if parts.is_empty() {
         return String::new();
     }
-    format!(
-        ", and a title marked * stands in for a line still to be written ({})",
-        parts.join(", ")
-    )
+    format!("; a title marked * has none yet ({})", parts.join(", "))
 }
 
 /// What a list or table shows for an item: its written line when it has
@@ -1098,6 +1094,8 @@ fn headline(
     }
 }
 
+/// What the end points are called: the target's one kind (`areas`), or
+/// `end points` when it has several.
 fn endpoint_noun(report: &Report) -> &str {
     match report.endpoints.keys().collect::<Vec<_>>().as_slice() {
         [one] => one.as_str(),
@@ -3710,48 +3708,115 @@ fn help(out: &mut String, report: &Report) {
     };
     let lines = match &report.written {
         Some(w) => format!(
-            "<li><b>Lines.</b> {} of the {} open items are shown by a one-line headline that a \
-             model ({}) wrote from the item's own title and description, so that a column reads \
-             in one voice; hover for the title as written. The rest show their titles{}. These \
-             lines and the one-sentence gists behind them are the only text on this page a model \
-             wrote; everything else comes from rules.</li>\n",
+            "<li data-tabs=\"{ZOOMED}\"><b>Headlines</b> are written by a model ({}) from each \
+             item's own text, so a list reads in one voice; hover one for the title as written. \
+             {} of {} open items have one{}. Nothing else on this page is a model's.</li>\n",
+            esc(&w.models.join(", ")),
             w.items,
             w.open,
-            esc(&w.models.join(", ")),
             gaps(w)
         ),
         None => String::new(),
     };
+    let tab_name = |id: &str| {
+        TABS.iter()
+            .find(|(tab, _)| *tab == id)
+            .map_or("this page", |(_, name)| name)
+    };
     let _ = writeln!(
         out,
-        "<details id=\"help\" class=\"help\">\n<summary>How to read this page</summary>\n\
-         <div class=\"help-body\">\n<ul class=\"steps\">\n\
-         <li><b>Lanes.</b> Each open pull request is in one <a class=\"term\" \
-         href=\"#term-lane\">lane</a> by its risk: fast, standard or careful{waiting}. Review a \
-         lane from the top.</li>\n\
-         <li><b>Places.</b> A <a class=\"term\" href=\"#term-score\">score</a> orders each lane: \
-         votes, conflicts it settles and copies it removes, over review time.{first}</li>\n\
-         <li><b>Rows.</b> From the Gists level, each says why it is there. Open one for the \
-         details; sort by a column's heading.</li>\n\
-         <li><b>Zoom.</b> Pinch, Ctrl + scroll, or the - and = keys zoom every list through \
-         three levels: a line per item, a sentence, and the facts. The Zoom box in the bar \
-         does the same.</li>\n{lines}\
-         <li><b>Topics and the finder.</b> A topic narrows every tab. The finder goes to a pull \
-         request by its number or words of its title.</li>\n\
-         <li><b>Merge together.</b> For each lane, the most valuable set of its first pull \
-         requests that merge cleanly together.</li>\n\
-         </ul>\n<h3>Terms</h3>\n<dl id=\"glossary\" class=\"glossary\">"
+        "<details id=\"help\" class=\"help\">\n<summary><span>How to read <span class=\"help-tab\">\
+         {}</span></span></summary>\n<div class=\"help-body\">\n<ul class=\"steps\">\n\
+         <li data-tabs=\"overview\"><b>Start here.</b> What to review first, what merges \
+         together, what to ask authors to split, and which issues are wanted. Each heading opens \
+         its tab.</li>\n\
+         <li data-tabs=\"review\"><b>Lanes.</b> Each open pull request is in one <a \
+         class=\"term\" href=\"#term-lane\">lane</a> by its risk: fast, standard or \
+         careful{waiting}. Review a lane from the top.</li>\n\
+         <li data-tabs=\"review\"><b>Order.</b> A <a class=\"term\" href=\"#term-score\">score\
+         </a> orders each lane: votes, conflicts it settles and copies it removes, over review \
+         time.{first}</li>\n\
+         <li data-tabs=\"review\"><b>Rows.</b> Open one for its details; a column's heading \
+         sorts by it.</li>\n\
+         <li data-tabs=\"together\"><b>Merge plans.</b> For each lane, the most valuable set of \
+         its first pull requests that merge cleanly together, in merge order. Review a plan as a \
+         whole, or pick any one alone.</li>\n\
+         <li data-tabs=\"reach\"><b>Reach.</b> The code's end points by directory. Choose a \
+         pull request: + marks what it adds, ~ what it edits, &gt; what uses its code.</li>\n\
+         <li data-tabs=\"unclaimed\"><b>Unclaimed.</b> Issues no open pull request claims, most \
+         wanted first. <i>may close</i> marks one that may close without a change; a person \
+         still decides.</li>\n\
+         <li data-tabs=\"checks\"><b>Checks.</b> Things a contribution usually shouldn't do, \
+         each with its evidence: a question for the author, or a reason to close.</li>\n\
+         <li data-tabs=\"graph\"><b>Graph.</b> Solid arrows run from a base to what is stacked \
+         on it, dashed ones to an issue it fixes; dotted boxes hold duplicates. Click a node to \
+         choose it.</li>\n\
+         <li data-tabs=\"duplicates\"><b>Duplicates.</b> Pull requests that look like the same \
+         work, with the files they share. Usually only one in a cluster should be kept.</li>\n\
+         <li data-tabs=\"stacks\"><b>Stacks.</b> Each pull request under the one it is stacked \
+         on. Review the base first.</li>\n\
+         <li data-tabs=\"issues\"><b>Fixes waiting.</b> Each issue on the left, the pull \
+         requests that fix it on the right, smallest first. An issue's thumbs-up count as votes \
+         for its fixes.</li>\n\
+         <li data-tabs=\"dependencies\"><b>Bumps.</b> Pull requests that bump the same \
+         manifest conflict: merge one, rebase or close the rest.</li>\n\
+         <li data-tabs=\"repeats\"><b>Repeated code.</b> Code copied across files that one \
+         shared version could replace, the most lines first. The End points box limits it to \
+         one kind.</li>\n\
+         <li data-tabs=\"{ZOOMED}\"><b>Zoom.</b> Press = for more detail and - for less: a line \
+         per item, then a sentence, then everything. The Lines box in the bar does the same, \
+         and so does Ctrl + scroll over a list.</li>\n{lines}\
+         <li><b>Topics and the finder.</b> A topic narrows every tab; the finder goes to a pull \
+         request by its number or title.</li>\n\
+         </ul>\n<h3>Terms</h3>\n<dl id=\"glossary\" class=\"glossary\">",
+        tab_name("overview")
     );
     for (id, term, meaning) in terms {
         let _ = writeln!(
             out,
-            "<dt id=\"term-{id}\">{term}</dt><dd><p class=\"short\">{}</p>\
-             <details><summary>More</summary><p>{}</p></details></dd>",
+            "<div data-tabs=\"{}\"><dt id=\"term-{id}\">{term}</dt><dd><p class=\"short\">{}</p>\
+             <details><summary>More</summary><p>{}</p></details></dd></div>",
+            term_tabs(id),
             esc(&short_definition(report, id)),
             esc(&meaning)
         );
     }
     let _ = writeln!(out, "</dl>\n</div>\n</details>");
+}
+
+/// The tabs the script zooms, whose help explains the zoom and the
+/// headlines.
+const ZOOMED: &str = "overview review issues unclaimed";
+
+/// The tabs whose help lists a term: those that show what it names.
+fn term_tabs(id: &str) -> &'static str {
+    match id {
+        "lane" | "tier" => "overview review together",
+        "place" | "score" | "types" | "fixes" | "claims" | "votes" => "review",
+        "blast-radius" | "reach" => "review reach",
+        "effective-lines" => "review together checks",
+        "checks" => "overview review checks",
+        "conflicts" => "review together dependencies",
+        "repeated-code" => "overview checks repeats",
+        "copies-replaced" => "review repeats",
+        "unclaimed" => "overview unclaimed",
+        "work-graph" => "graph duplicates stacks",
+        _ => "",
+    }
+}
+
+/// The rules that show each tab's part of the help and hide the rest,
+/// one per tab, keyed by the tab the script writes on the help. A term a
+/// link asks for shows on any tab.
+fn help_style() -> String {
+    TABS.iter()
+        .map(|(id, _)| {
+            format!(
+                "#help[data-tab=\"{id}\"] [data-tabs]:not([data-tabs~=\"{id}\"]):not(.asked) \
+                 {{ display: none; }}\n"
+            )
+        })
+        .collect()
 }
 
 /// A term's definition in a sentence or two, for the help and for the
@@ -3931,8 +3996,8 @@ button.icon.search { display: none; }
 main { padding-bottom: 48px; }
 p.filtered { margin: 12px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--chosen); }
 p.filtered b { font-weight: 600; }
-.intro { max-width: 75ch; margin-top: 0; color: var(--muted); }
-.note { color: var(--muted); max-width: 90ch; }
+.intro { margin-top: 0; color: var(--muted); }
+.note { color: var(--muted); }
 button.link { font: inherit; color: var(--link); background: none; border: none; padding: 0; cursor: pointer; text-align: left; }
 button.link:hover { text-decoration: underline; }
 /* Terms explain themselves on hover; their definitions live in the help. */
@@ -3950,9 +4015,9 @@ a.term { color: inherit; text-decoration: underline dotted var(--faint); text-un
 .help[open] > summary .x, .help:not(.seen) > summary .x { display: inline-block; }
 .js .help.seen:not([open]) { display: none; }
 .help[open] { padding: 12px 18px 4px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
-.help-body { max-width: 80ch; }
 .steps { padding-left: 18px; margin: 10px 0; }
 .steps li { margin-bottom: 4px; }
+.glossary { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 0 28px; }
 .glossary dt { font-weight: 600; margin-top: 10px; }
 .glossary dd { margin: 0; }
 .glossary dd p { margin: 2px 0; }
@@ -3993,7 +4058,7 @@ ul.suites li { padding: 4px 0; }
 details.fold { margin: 10px 0; }
 details.fold > summary { cursor: pointer; color: var(--muted); }
 details.fold > summary h3 { display: inline; font-size: 14px; color: var(--fg); }
-.summary { padding-left: 20px; max-width: 90ch; }
+.summary { padding-left: 20px; }
 .summary li { margin-bottom: 4px; }
 table.topics { width: auto; min-width: 22em; }
 table.topics th, table.topics td { padding: 3px 8px; }
