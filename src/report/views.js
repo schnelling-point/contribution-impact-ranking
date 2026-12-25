@@ -1899,7 +1899,8 @@
       return;
     }
     el.classList.add('z-grow');
-    el.style.height = (naturals.get(el) * t).toFixed(1) + 'px';
+    const height = naturals.get(el);
+    el.style.height = height == null ? '' : (height * t).toFixed(1) + 'px';
     el.style.opacity = String(t);
   }
   // The title as written, under an issue whose line stands in for it.
@@ -1995,7 +1996,12 @@
       el.classList.remove('z-hidden', 'z-grow');
       el.style.height = '';
     }
-    for (const [el] of measured) naturals.set(el, el.offsetHeight);
+    // A part under a filtered-out row measures 0; it is measured again once
+    // it shows.
+    for (const [el] of measured) {
+      const height = el.offsetHeight;
+      if (height > 0) naturals.set(el, height);
+    }
     for (const el of rungs) {
       const m = known.get(el);
       if (m.flight) morph(m, t1);
