@@ -4113,10 +4113,6 @@ tr.chosen + tr.detail td { background: var(--chosen); }
    placeholder, a spacer that grows to the upper text's extra height, and one flying span per word. */
 main { overflow-anchor: none; }
 table.rows, table.issues, table.fixes, .todo-list { touch-action: pan-x pan-y; }
-.z-morph { position: relative; }
-.z-ph { visibility: hidden; }
-.z-space { display: block; height: 0; }
-.z-fly { position: absolute; left: 0; top: 0; white-space: nowrap; pointer-events: none; will-change: transform, opacity; }
 td.pr .line.z-wrap, .todo-list .title.z-wrap { white-space: normal; text-overflow: clip; }
 .z-grow { display: block; overflow: hidden; box-sizing: border-box; }
 .z-hidden { display: none !important; }
