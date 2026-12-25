@@ -613,6 +613,7 @@ pub fn run(
     }
 
     let now = jiff::Timestamp::now().to_string();
+    let mut recorded: BTreeSet<String> = BTreeSet::new();
     for (k, (value, check)) in best {
         let item = by_key[&k];
         let line = value["line"]
@@ -650,17 +651,18 @@ pub fn run(
                 note,
             },
         );
+        recorded.insert(k);
     }
-    // Every item asked about that has no current record afterwards failed,
-    // whether its answer was bad, empty or never came: a stale record left
-    // in place counts, since the page would show an old line otherwise.
+    // Every item asked about that got no usable answer in this run failed,
+    // whether its answer was bad, empty or never came. A record it had
+    // before stays as the fallback: a current one when the ask was forced,
+    // a stale one otherwise, which the page passes over for the title.
     for q in &questions {
-        let item = by_key[&q.key];
-        if ladders.current(item).is_none() {
+        if !recorded.contains(&q.key) {
             let why = failed
                 .remove(&q.key)
                 .unwrap_or_else(|| "not answered".to_string());
-            outcome.failed.push((item.number, why));
+            outcome.failed.push((by_key[&q.key].number, why));
         }
     }
     writeln!(
@@ -1056,6 +1058,56 @@ mod tests {
                 .unwrap()
                 .contains("3 words")
         );
+    }
+
+    #[test]
+    fn run_counts_a_forced_refresh_that_got_no_answer_as_failed() {
+        let items = vec![item(
+            1,
+            ItemKind::Change,
+            "Add backward pass to fused layer_norm",
+            "b",
+        )];
+        let mut ladders = Ladders::default();
+        ladders.records.insert(
+            1,
+            Record {
+                repo: items[0].repo.clone(),
+                number: 1,
+                kind: ItemKind::Change,
+                text_sha: text_sha(&items[0]),
+                prompt: PROMPT_VERSION.into(),
+                model: "opus".into(),
+                generated_at: "2026-01-01T00:00:00Z".into(),
+                line: LINE.into(),
+                gist: GIST.into(),
+                coverage: Coverage {
+                    title: 1.0,
+                    line: 1.0,
+                },
+                note: None,
+            },
+        );
+        let before = ladders.records[&1].clone();
+        assert!(ladders.current(&items[0]).is_some());
+        let forced = Options {
+            force: true,
+            ..Options::default()
+        };
+        let mut out = Vec::new();
+        // A bad answer to a forced ask: the item failed, and the record it
+        // had stays as the fallback.
+        let fake = Fake::new(vec![vec![("pr-1", Err("failed: timed out".into()))]]);
+        let outcome = run(&items, None, &fake, &mut ladders, &forced, &mut out).unwrap();
+        assert_eq!(outcome.asked, 1);
+        assert_eq!(outcome.written, 0);
+        assert_eq!(outcome.failed, vec![(1, "failed: timed out".to_string())]);
+        assert_eq!(ladders.records[&1], before);
+        // No answer at all counts the same way.
+        let fake = Fake::new(vec![vec![]]);
+        let outcome = run(&items, None, &fake, &mut ladders, &forced, &mut out).unwrap();
+        assert_eq!(outcome.failed, vec![(1, "not answered".to_string())]);
+        assert_eq!(ladders.records[&1], before);
     }
 
     #[test]
