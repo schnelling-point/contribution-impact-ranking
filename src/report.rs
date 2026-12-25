@@ -252,6 +252,10 @@ pub struct ChangeReport {
     /// The principle checks it breaks, in the order of
     /// [`crate::checks::NAMES`].
     pub checks: Vec<Check>,
+    /// Why it may be closed rather than reviewed, if it looks that way
+    /// (see [`MayClose`]). A person still decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub may_close: Option<MayClose>,
 }
 
 /// A dependency a change bumps, with the manifests it bumps it in.
@@ -567,6 +571,80 @@ pub struct UnclaimedIssue {
     /// comments, or an author whose account is gone. Empty otherwise. A
     /// person still decides; this only says where to look first.
     pub may_close: Vec<String>,
+}
+
+/// Why an open pull request may be closed rather than reviewed: the
+/// strongest of these that holds. It only says where to look first; a
+/// person decides, and a fix is never closed for being quiet or
+/// unrequested.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "reason", rename_all = "kebab-case")]
+pub enum MayClose {
+    /// What it does is done: it is already merged, its bump already
+    /// landed, or the issue it fixes is closed (the checks of those
+    /// names).
+    Superseded { checks: Vec<String> },
+    /// It duplicates open pull requests opened before it, which are kept.
+    Duplicate { earlier: Vec<u64> },
+    /// Not a fix, quiet for [`ABANDONED_DAYS`] or more, no longer merges
+    /// onto the revision, and no votes.
+    Abandoned { quiet_days: i64 },
+    /// Not a fix, no votes, no issue it fixes, and quiet for
+    /// [`UNREQUESTED_DAYS`] or more: a change nobody asked for that its
+    /// author has left. Ask the author before closing.
+    Unrequested { quiet_days: i64 },
+}
+
+/// How long a pull request that conflicts and has no votes must have been
+/// quiet, in days, to count as abandoned.
+pub const ABANDONED_DAYS: i64 = 365;
+
+/// How long an unrequested pull request must have been quiet, in days.
+pub const UNREQUESTED_DAYS: i64 = 180;
+
+impl MayClose {
+    /// Its name on the page and in the CSV.
+    pub fn name(&self) -> &'static str {
+        match self {
+            MayClose::Superseded { .. } => "superseded",
+            MayClose::Duplicate { .. } => "duplicate",
+            MayClose::Abandoned { .. } => "abandoned",
+            MayClose::Unrequested { .. } => "unrequested",
+        }
+    }
+}
+
+/// Why `change` may be closed, `now` being the snapshot's time.
+fn change_may_close(change: &ChangeReport, now: Timestamp) -> Option<MayClose> {
+    let named = |names: &[&str]| -> Vec<String> {
+        (change.checks.iter())
+            .map(Check::name)
+            .filter(|name| names.contains(name))
+            .map(String::from)
+            .collect()
+    };
+    let done = named(&["already-merged", "bump-landed", "fixes-closed"]);
+    if !done.is_empty() {
+        return Some(MayClose::Superseded { checks: done });
+    }
+    let earlier = change.checks.iter().find_map(|check| match check {
+        Check::Duplicates { earlier } => Some(earlier.clone()),
+        _ => None,
+    });
+    if let Some(earlier) = earlier {
+        return Some(MayClose::Duplicate { earlier });
+    }
+    // A fix is never closed for being quiet: the bug is still there.
+    if change.fix.is_some() {
+        return None;
+    }
+    let quiet_days = (now - change.updated_at).as_hours().max(0) / 24;
+    let votes = change.votes.total();
+    if quiet_days >= ABANDONED_DAYS && change.conflicts_with_rev && votes == 0 {
+        return Some(MayClose::Abandoned { quiet_days });
+    }
+    let unrequested = votes == 0 && change.votes.through.is_empty();
+    (unrequested && quiet_days >= UNREQUESTED_DAYS).then_some(MayClose::Unrequested { quiet_days })
 }
 
 /// How long an issue must have been quiet, in days, before it may be
@@ -1087,6 +1165,7 @@ impl Report {
                 bumps,
                 beyond_manifests,
                 checks,
+                may_close: None,
             });
         }
 
@@ -1280,6 +1359,9 @@ impl Report {
             reports.iter().any(|c| c.number == number) && gathered.current(number).is_some()
         });
 
+        for change in &mut reports {
+            change.may_close = change_may_close(change, now);
+        }
         let mut report = Report {
             repository: repo.to_string(),
             rev: inputs.rev.to_string(),
@@ -1604,6 +1686,39 @@ pub fn numbered(numbers: &[u64]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quiet_change_may_close_unless_it_fixes_something() {
+        use crate::severity::{Found, Severity};
+        let now: Timestamp = "2026-12-16T00:00:00Z".parse().unwrap();
+        let quiet = |days: i64| now - jiff::SignedDuration::from_hours(24 * days);
+        let reason = |change: &ChangeReport| change_may_close(change, now).map(|m| m.name());
+        let mut change = crate::views::tests::change(1, 1, 0, crate::scores::Tier::Medium);
+        change.updated_at = quiet(400);
+        change.conflicts_with_rev = true;
+        assert_eq!(reason(&change), Some("abandoned"));
+        // One that still merges is only unrequested.
+        change.conflicts_with_rev = false;
+        assert_eq!(reason(&change), Some("unrequested"));
+        // A vote keeps it.
+        change.votes.own = 1;
+        assert_eq!(reason(&change), None);
+        change.votes.own = 0;
+        // Quiet for less than six months, it is left alone.
+        change.updated_at = quiet(100);
+        assert_eq!(reason(&change), None);
+        // A fix is never closed for being quiet, however long.
+        change.updated_at = quiet(900);
+        change.conflicts_with_rev = true;
+        change.fix = Some(Fixing {
+            severity: Severity::Breaks,
+            from: Found::Title,
+        });
+        assert_eq!(reason(&change), None);
+        // But a fix that duplicates an earlier one may close.
+        change.checks.push(Check::Duplicates { earlier: vec![7] });
+        assert_eq!(reason(&change), Some("duplicate"));
+    }
 
     #[test]
     fn conflicts_not_found_are_a_warning() {

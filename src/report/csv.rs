@@ -50,6 +50,7 @@ const COLUMNS: &[&str] = &[
     "score",
     "checks",
     "check_evidence",
+    "may_close",
     "additions",
     "deletions",
     "fix_severity",
@@ -134,6 +135,10 @@ pub fn csv(report: &Report) -> String {
                     // A check's evidence can contain "; ", so checks are
                     // separated by " | ".
                     evidence.join(" | "),
+                    change
+                        .may_close
+                        .as_ref()
+                        .map_or_else(String::new, |m| m.name().to_string()),
                     change.additions.to_string(),
                     change.deletions.to_string(),
                     change

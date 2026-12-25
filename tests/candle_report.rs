@@ -26,7 +26,7 @@ use contribution_impact_ranking::repeats::{
 };
 use contribution_impact_ranking::repo::{Branch, BranchCommit, Tree, WorkClone};
 use contribution_impact_ranking::report::{
-    self, Alike, BumpReport, BumpedDependency, Inputs, Report, TopicCount,
+    self, Alike, BumpReport, BumpedDependency, Inputs, MayClose, Report, TopicCount,
 };
 use contribution_impact_ranking::scores::{Scorer, Tier};
 use contribution_impact_ranking::severity::Severity;
@@ -2400,6 +2400,7 @@ fn the_page_opens_on_the_first_reviews_then_the_topics() {
             "together",
             "reach",
             "unclaimed",
+            "may-close",
             "checks",
             "graph",
             "duplicates",
@@ -2858,6 +2859,25 @@ fn breaking(report: &Report, checks: &[&str]) -> Vec<u64> {
     changes.iter().map(|c| c.number).collect()
 }
 
+/// The pull requests that may close, strongest reason first, then in
+/// review order.
+fn closing(report: &Report) -> Vec<u64> {
+    const REASONS: [&str; 4] = ["superseded", "duplicate", "abandoned", "unrequested"];
+    let mut changes: Vec<_> = (report.changes.iter())
+        .filter_map(|c| {
+            let name = c.may_close.as_ref()?.name();
+            Some((
+                REASONS.iter().position(|r| *r == name),
+                c.lane,
+                c.rank,
+                c.number,
+            ))
+        })
+        .collect();
+    changes.sort_unstable();
+    changes.iter().map(|c| c.3).collect()
+}
+
 #[test]
 fn the_overview_lists_the_first_reviews_and_whom_to_ask() {
     let (report, views) = views();
@@ -2907,8 +2927,8 @@ fn the_overview_lists_the_first_reviews_and_whom_to_ask() {
     let entry = &entry[..entry.find("</li>").unwrap()];
     let time = data["rows"][first.to_string()]["time"].as_str().unwrap();
     assert!(entry.contains(&format!(" &#xb7; {time}")), "{entry}");
-    // The lists of whom to ask to split their work and of what may close
-    // are in review order.
+    // The list of whom to ask to split their work is in review order, and
+    // that of what may close is by reason, then in review order.
     let split = breaking(&report, &["too-large", "edits-others"]);
     let asked = todo_list(home, "<h3>Ask the authors to split ");
     lists_the_first_of_each_topic(&report, &split, &asked, 3);
@@ -2916,7 +2936,7 @@ fn the_overview_lists_the_first_reviews_and_whom_to_ask() {
         "<span class=\"tally\" data-all=\"{}\"",
         split.len()
     )));
-    let close = breaking(&report, &["duplicates", "fixes-closed"]);
+    let close = closing(&report);
     assert!(!close.is_empty());
     lists_the_first_of_each_topic(&report, &close, &todo_list(home, "<h3>May close "), 3);
     // #3458 breaks the too-large check, and adds Qwen3-Embedding while
@@ -2930,7 +2950,7 @@ fn the_overview_lists_the_first_reviews_and_whom_to_ask() {
 fn a_tally_counts_each_topic() {
     let (report, views) = views();
     let html = report::html(&report, &views).unwrap();
-    let close = breaking(&report, &["duplicates", "fixes-closed"]);
+    let close = closing(&report);
     let at = html.find("<h3>May close ").unwrap();
     let tally = &html[at + html[at..].find("data-by-topic=\"").unwrap() + 15..];
     let tally = &tally[..tally.find('"').unwrap()];
@@ -4849,4 +4869,40 @@ fn every_format_shows_a_fix_and_what_its_description_says() {
     ] {
         assert!(text.contains(line), "{line}\n{text}");
     }
+}
+
+#[test]
+fn pull_requests_that_may_close_are_filed_under_their_strongest_reason() {
+    let report = report();
+    let reason = |number: u64| {
+        report
+            .change(number)
+            .unwrap_or_else(|| panic!("no #{number}"))
+            .may_close
+            .as_ref()
+            .map(|m| m.name())
+    };
+    // #3646 fixes #3582, which is closed.
+    assert_eq!(reason(3646), Some("superseded"));
+    assert!(matches!(
+        &report.change(3576).unwrap().may_close,
+        Some(MayClose::Duplicate { .. })
+    ));
+    assert_eq!(reason(3466), Some("unrequested"));
+    // A fix is never closed for being quiet or unrequested.
+    for change in &report.changes {
+        if change.fix.is_some() {
+            assert!(
+                !matches!(reason(change.number), Some("abandoned" | "unrequested")),
+                "#{}",
+                change.number
+            );
+        }
+    }
+    let (report, views) = views();
+    let html = report::html(&report, &views).unwrap();
+    let at = html.find("<section id=\"close-unrequested\"").unwrap();
+    let tab = &html[at..at + html[at..].find("</section>").unwrap()];
+    assert!(tab.contains("<a class=\"title\" href=\"#pr-3466\">"));
+    assert!(tab.contains("not a fix, no votes or issue"));
 }
