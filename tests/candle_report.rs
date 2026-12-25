@@ -1714,6 +1714,7 @@ fn a_consolidation_relates_to_the_pull_requests_that_copy_its_code() {
             like: copy("gemma.rs"),
             family: Some(rope),
             outside: true,
+            shares: true,
         };
         git.repeats.changes.extend([
             ChangeCopies {
@@ -1740,6 +1741,12 @@ fn a_consolidation_relates_to_the_pull_requests_that_copy_its_code() {
     );
     // A shared version isn't one more copy.
     assert!(rope.adding.iter().all(|c| c.number != 3668));
+    // Nor does it fail the copies-code check, though no model calls it yet.
+    let checks = &report.change(3668).unwrap().checks;
+    assert!(
+        checks.iter().all(|c| c.name() != "copies-code"),
+        "{checks:?}"
+    );
 
     // Each consolidation relates to the pull requests that edit or add
     // copies of the family, and they to it.
@@ -4368,9 +4375,9 @@ fn the_page_uses_the_targets_own_kinds_of_end_point() {
     let (report, views) = built(&[]);
     let html = report::html(&report, &views).unwrap();
     for wording in [
-        "The end points (backends, examples and models) a pull request adds or edits",
-        "The code's end points (backends, examples and models) by directory",
-        "End points are the units that reach is counted in (backends, examples and models).",
+        "The end points (backends, examples, experiments and models) a pull request adds or edits",
+        "The code's end points (backends, examples, experiments and models) by directory",
+        "End points are the units that reach is counted in (backends, examples, experiments and models).",
     ] {
         assert!(html.contains(wording), "{wording}");
     }

@@ -48,6 +48,15 @@ paths = ["candle-examples/examples/*"]
 [endpoints.backends]
 paths = ["candle-core/src/*_backend"]
 
+# Self-contained crates a change puts under experiments/, such as #4040's
+# kev-rust. Without a kind they would be outside every end point, and the
+# code they copy from models would read as shared versions of it. The
+# directory is not on main yet, hence `only_in_changes`, which lets a
+# pattern match nothing in the base tree.
+[endpoints.experiments]
+paths = ["experiments/*"]
+only_in_changes = true
+
 # Types. A change can have several. Each type is a list of
 # rules, [[types.<name>]], and applies when any of them matches; a rule
 # matches when every condition it sets holds:
