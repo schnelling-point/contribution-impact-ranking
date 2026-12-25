@@ -208,6 +208,10 @@ pub struct Family {
     pub replacing: Vec<Counted>,
 }
 
+/// Where a family is: its piece's index in [`Repeats::pieces`], and its own
+/// in [`Piece::families`].
+type At = (usize, usize);
+
 /// A change and how many copies of a family it adds or replaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counted {
@@ -372,30 +376,50 @@ impl Repeats {
     /// Sets each family's `adding` and `replacing` from what the changes
     /// that `open` accepts add and replace (see [`ChangeCopies`]). An added
     /// item belongs to the family of the copy it is like, and a replaced
-    /// copy to the family of the copy cut, both found by file and item at
-    /// the revision, since two families of a piece can share a name.
+    /// copy to the family of the copy cut, both found by where the copy is
+    /// at the revision, since two families of a piece can share a name.
     pub fn copied_by(&mut self, open: impl Fn(u64) -> bool) {
-        let mut at: HashMap<(&str, &str), (usize, usize)> = HashMap::new();
+        // Each copy's family, by file and item, with the copy's first line:
+        // a file can have two items with one name (two `Foo::new` behind
+        // different features), each in its own family.
+        let mut at: HashMap<(&str, &str), Vec<(usize, At)>> = HashMap::new();
         for (p, piece) in self.pieces.iter().enumerate() {
             for (f, family) in piece.families.iter().enumerate() {
                 for copy in &family.copies {
                     at.entry((copy.file.as_str(), copy.item.as_str()))
-                        .or_insert((p, f));
+                        .or_default()
+                        .push((copy.start, (p, f)));
                 }
             }
         }
-        // A family a reference names, checked against its piece.
-        let family = |piece: &str, file: &str, item: &str| {
-            at.get(&(file, item))
+        let in_piece = |piece: &str, file: &str, item: &str| -> Vec<(usize, At)> {
+            (at.get(&(file, item)).into_iter().flatten())
+                .filter(|(_, (p, _))| self.pieces[*p].name == piece)
                 .copied()
-                .filter(|&(p, _)| self.pieces[p].name == piece)
+                .collect()
         };
-        let mut adding: BTreeMap<(usize, usize), BTreeMap<u64, usize>> = BTreeMap::new();
-        let mut replacing: BTreeMap<(usize, usize), BTreeMap<u64, usize>> = BTreeMap::new();
+        // An added item's family: the one with the copy it is like.
+        let like = |of: &FamilyRef, copy: &CodeCopy| {
+            (in_piece(&of.piece, &copy.file, &copy.item).into_iter())
+                .find(|&(start, _)| start == copy.start)
+                .map(|(_, at)| at)
+        };
+        // A cut's family. A cut has no line, so when its file has two items
+        // with its name, the one the reference describes is chosen.
+        let cut = |of: &FamilyRef, cut: &Cut| {
+            let found = in_piece(&of.piece, &cut.file, &cut.item);
+            let described = |&&(_, (p, f)): &&(usize, At)| {
+                let family: &Family = &self.pieces[p].families[f];
+                family.name() == of.name && family.copies.len() == of.copies
+            };
+            (found.iter().find(described).or(found.first())).map(|&(_, at)| at)
+        };
+        let mut adding: BTreeMap<At, BTreeMap<u64, usize>> = BTreeMap::new();
+        let mut replacing: BTreeMap<At, BTreeMap<u64, usize>> = BTreeMap::new();
         for change in self.changes.iter().filter(|c| open(c.number)) {
             for added in &change.adds {
                 let Some(of) = &added.family else { continue };
-                if let Some(at) = family(&of.piece, &added.like.file, &added.like.item) {
+                if let Some(at) = like(of, &added.like) {
                     *adding
                         .entry(at)
                         .or_default()
@@ -404,10 +428,7 @@ impl Repeats {
                 }
             }
             for replaced in change.replaces.iter().filter(|r| r.count > 0) {
-                let at = replaced
-                    .cuts
-                    .iter()
-                    .find_map(|cut| family(&replaced.family.piece, &cut.file, &cut.item));
+                let at = (replaced.cuts.iter()).find_map(|c| cut(&replaced.family, c));
                 if let Some(at) = at {
                     *replacing
                         .entry(at)
@@ -1266,6 +1287,107 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::repo::testing::{commit, git, write};
+
+    #[test]
+    fn copies_added_and_replaced_count_in_the_family_of_the_copy_they_name() {
+        let copy = |file: &str, start: usize| CodeCopy {
+            file: format!("models/{file}"),
+            item: "Foo::new".into(),
+            start,
+            end: start + 9,
+            tokens: 50,
+            similarity: 1.0,
+            endpoint: Some(format!("models/{file}")),
+        };
+        let family = |copies: Vec<CodeCopy>| Family {
+            copies,
+            changes: Vec::new(),
+            adding: Vec::new(),
+            replacing: Vec::new(),
+        };
+        // a.rs has two `Foo::new`, behind different features, in different
+        // families with the same name.
+        let first = family(vec![copy("a.rs", 1), copy("b.rs", 1)]);
+        let second = family(vec![copy("a.rs", 20), copy("c.rs", 1), copy("d.rs", 1)]);
+        let reference = |f: &Family| FamilyRef {
+            piece: "Foo".into(),
+            name: f.name().to_string(),
+            copies: f.copies.len(),
+            shared: Vec::new(),
+        };
+        // An item added in a new file, like `copy` of `family`.
+        let added = |like: CodeCopy, family: &Family| Added {
+            file: "models/new.rs".into(),
+            item: "Foo::new".into(),
+            start: 1,
+            end: 10,
+            like,
+            family: Some(reference(family)),
+        };
+        let (like_first, like_second) = (
+            added(copy("b.rs", 1), &first),
+            added(copy("a.rs", 20), &second),
+        );
+        let replaced = Replaced {
+            family: reference(&second),
+            cuts: vec![Cut {
+                file: "models/a.rs".into(),
+                item: "Foo::new".into(),
+                lines: 10,
+                left: 2,
+            }],
+            count: 1,
+        };
+        let mut repeats = Repeats {
+            pieces: vec![Piece {
+                name: "Foo".into(),
+                families: vec![first, second],
+            }],
+            changes: vec![
+                ChangeCopies {
+                    number: 1,
+                    adds: vec![like_second.clone(), like_second],
+                    replaces: vec![replaced],
+                },
+                ChangeCopies {
+                    number: 2,
+                    adds: vec![like_first],
+                    replaces: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        repeats.copied_by(|_| true);
+        let [first, second] = &repeats.pieces[0].families[..] else {
+            panic!("two families")
+        };
+        assert_eq!(
+            first.adding,
+            [Counted {
+                number: 2,
+                count: 1
+            }]
+        );
+        assert!(first.replacing.is_empty());
+        assert_eq!(
+            second.adding,
+            [Counted {
+                number: 1,
+                count: 2
+            }]
+        );
+        assert_eq!(
+            second.replacing,
+            [Counted {
+                number: 1,
+                count: 1
+            }]
+        );
+        // A closed change counts in neither.
+        repeats.copied_by(|number| number != 1);
+        assert!(repeats.pieces[0].families[1].adding.is_empty());
+        assert!(repeats.pieces[0].families[1].replacing.is_empty());
+    }
 
     #[test]
     fn the_prefix_filter_finds_every_pair_a_full_comparison_does() {
