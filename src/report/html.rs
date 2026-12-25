@@ -4017,7 +4017,7 @@ a.term { color: inherit; text-decoration: underline dotted var(--faint); text-un
 .help[open] { padding: 12px 18px 4px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
 .steps { padding-left: 18px; margin: 10px 0; }
 .steps li { margin-bottom: 4px; }
-.glossary { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 0 28px; }
+.glossary { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 0 28px; }
 .glossary dt { font-weight: 600; margin-top: 10px; }
 .glossary dd { margin: 0; }
 .glossary dd p { margin: 2px 0; }
