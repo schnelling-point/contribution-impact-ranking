@@ -472,6 +472,17 @@ look similar in text may still differ in what the names stand for: a model
 and its quantized copy read the same but use `Linear` and `QMatMul`, so
 their shared version would have to be generic over its weights.
 
+A family also has a class: the kind of end point its copies are in, such as
+Candle's models, the kind most of them are in when they are in several, or
+none when all of them are outside every end point. Its shared versions
+don't count, since they are outside every end point by definition. The tab
+can show one class at a time, with that class's counts in place of those of
+all the code, there and on the overview: a maintainer of Candle's models
+sees the 13,955 lines that shared versions would replace in models, not the
+15,443 that include candle-core, candle-nn and the backends. The JSON has
+each class's totals under `repeats.classes`, and the text report lists
+them.
+
 For each open pull request, `repeats` compares the items it adds with the
 revision's items in other files. A copy removed in one place and an item
 added in another are paired as a move. An added item left unpaired breaks

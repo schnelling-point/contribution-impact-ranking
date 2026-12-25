@@ -818,6 +818,39 @@
     afterFilter.push(recount);
   }
 
+  // "End points": the repeated-code tab shows only the families of one
+  // kind of end point, and only the pieces with one; the counts of that
+  // kind replace those of all the code, here and on the overview. The
+  // tab's count is the pieces both filters leave, out of the kind's.
+  const pickClass = document.getElementById('repeat-class');
+  if (pickClass) {
+    const section = pickClass.closest('section');
+    const entries = [...section.querySelectorAll('.entry[data-topics]')];
+    const rows = [...section.querySelectorAll('tr[data-class]')];
+    const totals = [...document.querySelectorAll('[data-class-totals]')];
+    const recount = () => {
+      const of = entries.filter((e) => !e.classList.contains('off-class'));
+      const n = of.filter((e) => !e.hidden).length;
+      for (const c of counted) {
+        const link = c.closest('a');
+        const where = link && link.closest('nav') ? document.getElementById(link.hash.slice(1)) : c.closest('section');
+        if (where !== section) continue;
+        c.textContent = state.topic && !c.closest('nav') ? n + ' of ' + of.length : String(n);
+      }
+    };
+    // Applied at load too, for a browser that restores the choice.
+    const apply = () => {
+      const chosen = pickClass.value;
+      for (const tr of rows) tr.classList.toggle('off-class', chosen !== '' && tr.dataset.class !== chosen);
+      for (const e of entries) e.classList.toggle('off-class', !e.querySelector('tr[data-class]:not(.off-class)'));
+      for (const t of totals) t.classList.toggle('off-class', t.dataset.classTotals !== chosen);
+      recount();
+    };
+    pickClass.addEventListener('change', apply);
+    apply();
+    afterFilter.push(recount);
+  }
+
   // Tabs and topic links keep the chosen PR, and links to another view
   // keep the topic, which following their href alone would drop.
   document.addEventListener('click', (ev) => {
