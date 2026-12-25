@@ -938,8 +938,8 @@ pub(super) fn describe_check(report: &Report, number: u64, check: &Check) -> Str
 }
 
 /// What open pull requests do to a piece's copies besides editing them:
-/// `11 open pull requests add 23 copies, and 2 replace 16 copies`. `None`
-/// when they neither add nor replace any.
+/// `11 open pull requests add 23 copies, 2 replace 16 copies, and 1 adds 1
+/// shared version`. `None` when they do none of these.
 pub(super) fn describe_piece_copying(piece: &Piece) -> Option<String> {
     let tally = |of: fn(&repeats::Family) -> &[Counted]| {
         let numbers: BTreeSet<u64> = (piece.families.iter())
@@ -949,28 +949,38 @@ pub(super) fn describe_piece_copying(piece: &Piece) -> Option<String> {
         (numbers.len(), copies)
     };
     let said: Vec<String> = [
-        (tally(|f| &f.adding), "adds", "add"),
-        (tally(|f| &f.replacing), "replaces", "replace"),
+        (tally(|f| &f.adding), ("adds", "add"), ("copy", "copies")),
+        (
+            tally(|f| &f.replacing),
+            ("replaces", "replace"),
+            ("copy", "copies"),
+        ),
+        (
+            tally(|f| &f.sharing),
+            ("adds", "add"),
+            ("shared version", "shared versions"),
+        ),
     ]
     .into_iter()
-    .filter(|&((_, copies), _, _)| copies > 0)
+    .filter(|&((_, count), _, _)| count > 0)
     .enumerate()
-    .map(|(i, ((changes, copies), one, many))| {
-        // Only the first names what is counted: `2 replace 16 copies`.
+    .map(|(i, ((changes, count), verb, noun))| {
+        // Only the first names who: `2 replace 16 copies`.
         let who = match (i, changes) {
             (0, 1) => "1 open pull request".to_string(),
             (0, n) => format!("{n} open pull requests"),
             (_, n) => n.to_string(),
         };
-        let verb = if changes == 1 { one } else { many };
-        let copies = match copies {
-            1 => "1 copy".to_string(),
-            n => format!("{n} copies"),
-        };
-        format!("{who} {verb} {copies}")
+        let verb = if changes == 1 { verb.0 } else { verb.1 };
+        let noun = if count == 1 { noun.0 } else { noun.1 };
+        format!("{who} {verb} {count} {noun}")
     })
     .collect();
-    (!said.is_empty()).then(|| said.join(", and "))
+    match said.as_slice() {
+        [] => None,
+        [one] => Some(one.clone()),
+        [rest @ .., last] => Some(format!("{}, and {last}", rest.join(", "))),
+    }
 }
 
 /// The first five items a change adds that copy existing code:

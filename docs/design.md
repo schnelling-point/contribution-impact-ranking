@@ -465,12 +465,13 @@ one file has a copy in several of its piece's families; a piece counts its
 copies across families and, separately, the files they are in, each once.
 Candle's `RotaryEmbedding` has 68 copies in 39 files. A copy outside every
 end point is a shared version the others could call. Each family lists the
-open pull requests that edit one of its copies, those that add copies of it
-and those that replace copies, with how many each adds or replaces, so a
-reader sees whether open work grows the family or shrinks it. Families that
-look similar in text may still differ in what the names stand for: a model
-and its quantized copy read the same but use `Linear` and `QMatMul`, so
-their shared version would have to be generic over its weights.
+open pull requests that edit one of its copies, those that add copies of
+it, those that replace copies, and those that add a shared version of it
+outside every end point, with how many each adds or replaces, so a reader
+sees whether open work grows the family or shrinks it. Families that look
+similar in text may still differ in what the names stand for: a model and
+its quantized copy read the same but use `Linear` and `QMatMul`, so their
+shared version would have to be generic over its weights.
 
 A family also has a class: the kind of end point its copies are in, such as
 Candle's models, the kind most of them are in when they are in several, or
@@ -741,7 +742,20 @@ For each change, `related` says where the report would place it and what it
 would be told (its checks, size and reach), then lists each open pull
 request it relates to, the strongest relations first: stacked on or under,
 the same work (with the evidence), conflicts (by file), the same issues
-fixed, the same items changed, or the same dependency bumped.
+fixed, repeated code one consolidates and the other copies, the same items
+changed, or the same dependency bumped.
+
+A change consolidates a family of repeated code when it replaces copies of
+it or adds a shared version of it outside every end point; it then relates
+to each open pull request that edits a copy of the family or adds one, with
+the counts on both sides. A change that consolidates the family too isn't
+counted as copying it. The relation comes from the same data as the
+copies-replaced factor of the score, and it reaches what sharing an item
+can't: a branch that adds a shared `RotaryEmbedding` to candle-nn and
+touches no model shares no item with the model pull requests whose copies
+it would absorb, but on Candle's backlog it relates to the 13 that edit or
+add copies of the constructor. #1880, which replaces 14 RoPE copies,
+relates to 18 such pull requests where it related to 6 by shared items.
 
 `--instead-of N` checks #N's head as if #N weren't open yet, without its
 title, body, votes, labels or links: what its author would have been told

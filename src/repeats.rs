@@ -136,6 +136,11 @@ pub struct Added {
     /// The family that code belongs to, if it is already repeated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub family: Option<FamilyRef>,
+    /// It is added outside every end point. When its family has copies in
+    /// end points, it is a new shared version those copies could call,
+    /// not one more copy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
 }
 
 /// The copies of one family that a change replaces.
@@ -229,6 +234,11 @@ pub struct Family {
     /// which [`Repeats::copied_by`] fills in for the report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adding: Vec<Counted>,
+    /// The open changes that add a shared version of it, outside every end
+    /// point, which its copies in end points could call: how many each
+    /// adds, filled in by [`Repeats::copied_by`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sharing: Vec<Counted>,
     /// The open changes that replace copies of it, and how many each
     /// replaces, which [`Repeats::copied_by`] fills in for the report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -407,7 +417,8 @@ impl Repeats {
 }
 
 impl Repeats {
-    /// Sets each family's `adding` and `replacing` from what the changes
+    /// Sets each family's `adding`, `sharing` and `replacing` from what the
+    /// changes
     /// that `open` accepts add and replace (see [`ChangeCopies`]). An added
     /// item belongs to the family of the copy it is like, and a replaced
     /// copy to the family of the copy cut, both found by where the copy is
@@ -431,13 +442,19 @@ impl Repeats {
                 .filter(|&(p, _)| self.pieces[p].name == of.piece)
         };
         let mut adding: BTreeMap<At, BTreeMap<u64, usize>> = BTreeMap::new();
+        let mut sharing: BTreeMap<At, BTreeMap<u64, usize>> = BTreeMap::new();
         let mut replacing: BTreeMap<At, BTreeMap<u64, usize>> = BTreeMap::new();
         for change in self.changes.iter().filter(|c| open(c.number)) {
             for added in &change.adds {
                 let Some(of) = &added.family else { continue };
                 let like = &added.like;
                 if let Some(at) = family(of, &like.file, &like.item, like.start) {
-                    *adding
+                    // Outside every end point, it is a shared version that
+                    // the family's copies in end points could call.
+                    let (p, f) = at;
+                    let copies = &self.pieces[p].families[f].copies;
+                    let shares = added.outside && copies.iter().any(|c| c.endpoint.is_some());
+                    *(if shares { &mut sharing } else { &mut adding })
                         .entry(at)
                         .or_default()
                         .entry(change.number)
@@ -466,6 +483,7 @@ impl Repeats {
         for (p, piece) in self.pieces.iter_mut().enumerate() {
             for (f, family) in piece.families.iter_mut().enumerate() {
                 family.adding = counted(adding.get(&(p, f)));
+                family.sharing = counted(sharing.get(&(p, f)));
                 family.replacing = counted(replacing.get(&(p, f)));
             }
         }
@@ -631,7 +649,15 @@ pub fn read(
         });
     }
     repeats.changes = map.changes(&heads)?;
+    mark_outside(&mut repeats.changes, endpoint);
     Ok(repeats)
+}
+
+/// Marks the items `changes` add outside every end point, by `endpoint`.
+fn mark_outside(changes: &mut [ChangeCopies], endpoint: impl Fn(&str) -> Option<String>) {
+    for added in changes.iter_mut().flat_map(|c| &mut c.adds) {
+        added.outside = endpoint(&added.file).is_none();
+    }
 }
 
 /// A file's bytes as text, with invalid UTF-8 replaced.
@@ -661,6 +687,7 @@ pub fn find(
 ) -> Result<Repeats> {
     let (mut repeats, map) = build(files, settings, &endpoint)?;
     repeats.changes = map.changes(heads)?;
+    mark_outside(&mut repeats.changes, &endpoint);
     Ok(repeats)
 }
 
@@ -787,6 +814,7 @@ fn build<'a>(
                 copies,
                 changes: Vec::new(),
                 adding: Vec::new(),
+                sharing: Vec::new(),
                 replacing: Vec::new(),
                 class: None,
             },
@@ -1030,6 +1058,7 @@ impl Map<'_> {
                                 similarity,
                             ),
                             family: self.family[u].map(|f| self.refs[f].clone()),
+                            outside: false,
                         }),
                     ),
                     None => match best(&mut similar.into_iter()) {
@@ -1370,6 +1399,7 @@ mod tests {
             copies,
             changes: Vec::new(),
             adding: Vec::new(),
+            sharing: Vec::new(),
             replacing: Vec::new(),
             class: None,
         };
@@ -1400,6 +1430,37 @@ mod tests {
     }
 
     #[test]
+    fn an_item_added_outside_every_end_point_is_marked() {
+        let added = |file: &str| Added {
+            file: file.into(),
+            item: "f".into(),
+            start: 1,
+            end: 10,
+            like: CodeCopy {
+                file: "models/a.rs".into(),
+                item: "f".into(),
+                start: 1,
+                end: 10,
+                tokens: 50,
+                similarity: 1.0,
+                endpoint: Some("models/a.rs".into()),
+            },
+            family: None,
+            outside: false,
+        };
+        let mut changes = vec![ChangeCopies {
+            number: 1,
+            adds: vec![added("nn/f.rs"), added("models/b.rs")],
+            replaces: Vec::new(),
+        }];
+        mark_outside(&mut changes, |path| {
+            path.starts_with("models/").then(|| path.to_string())
+        });
+        let outside: Vec<bool> = changes[0].adds.iter().map(|a| a.outside).collect();
+        assert_eq!(outside, [true, false]);
+    }
+
+    #[test]
     fn copies_added_and_replaced_count_in_the_family_of_the_copy_they_name() {
         let copy = |file: &str, start: usize| CodeCopy {
             file: format!("models/{file}"),
@@ -1414,6 +1475,7 @@ mod tests {
             copies,
             changes: Vec::new(),
             adding: Vec::new(),
+            sharing: Vec::new(),
             replacing: Vec::new(),
             class: None,
         };
@@ -1435,6 +1497,7 @@ mod tests {
             end: 10,
             like,
             family: Some(reference(family)),
+            outside: false,
         };
         let (like_first, like_second) = (
             added(copy("b.rs", 1), &first),
@@ -1891,6 +1954,7 @@ min_tokens = 30
             (added[0].file.as_str(), added[0].item.as_str()),
             ("models/c.rs", "rotate_half")
         );
+        assert!(!added[0].outside);
         assert_eq!(
             (added[0].like.file.as_str(), added[0].like.similarity),
             ("nn/rotary.rs", 1.0)
