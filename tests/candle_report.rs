@@ -910,6 +910,12 @@ fn repeated_code_is_mapped_with_its_copies_and_the_pull_requests_editing_them() 
     );
     let rope = &repeats.pieces[3];
     assert_eq!(rope.name, "RotaryEmbedding");
+    // Its constructors and its apply methods are separate families, written
+    // in mostly the same files, so its 68 copies are in 39 files.
+    let sizes: Vec<usize> = rope.families.iter().map(|f| f.copies.len()).collect();
+    assert_eq!(sizes, [30, 23, 5, 3, 3, 2, 2]);
+    assert_eq!((rope.copies(), rope.files()), (68, 39));
+    assert_eq!(repeats.copied_files(), 173);
     // rotate_half: candle-nn's copy is the shared version that the models'
     // copies could call.
     let half = family("rotate_half");
@@ -969,6 +975,11 @@ fn repeated_code_is_mapped_with_its_copies_and_the_pull_requests_editing_them() 
         assert!(entry.contains(&topic.name), "{entry}");
     }
     assert!(piece.contains("<td>30 in 30 files</td>"), "{piece}");
+    assert!(
+        piece.contains("7 families, 68 copies in 39 files; one shared version"),
+        "{piece}"
+    );
+    assert!(html.contains("344 families containing 1200 copies in 173 files, out of 3920 items"));
     // A piece is also listed under the topics of the pull requests that
     // copy its code or replace copies of it.
     let entry_of = |name: &str| {
@@ -1018,10 +1029,14 @@ fn repeated_code_is_mapped_with_its_copies_and_the_pull_requests_editing_them() 
     ));
     let text = report::text(&report);
     assert!(text.contains(
-        "repeated code: 344 families of 1200 copies, among the 3920 items compared in 379 \
-         files; one version of each would replace 15443 lines"
+        "repeated code: 344 families of 1200 copies in 173 files, among the 3920 items \
+         compared in 379 files; one version of each would replace 15443 lines"
     ));
-    assert!(text.contains("\n  RotaryEmbedding: "));
+    let rope = &report.repeats.pieces[3];
+    assert!(text.contains(&format!(
+        "\n  RotaryEmbedding: {} lines, 68 copies in 39 files; RotaryEmbedding::new 30, ",
+        rope.replaced()
+    )));
     assert!(text.contains("       edits repeated code: RotaryEmbedding::new (30 copies)\n"));
 
     // Only open pull requests count as editing a family: once closed,

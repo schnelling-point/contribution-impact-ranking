@@ -459,12 +459,16 @@ compared, and `[repeats] skip` names other file classes to leave out
 (Candle's tests and examples are written to stand alone).
 
 Copies joined by similarity form a family, and families are grouped by the
-type they belong to, the most lines first. A copy outside every end point
-is a shared version the others could call. Each family lists the open pull
-requests that edit one of its copies. Families that look similar in text
-may still differ in what the names stand for: a model and its quantized copy
-read the same but use `Linear` and `QMatMul`, so their shared version would
-have to be generic over its weights.
+type they belong to, the most lines first. Such a group is a piece. A
+type's constructor and its methods are separate items, so a type written in
+one file has a copy in several of its piece's families; a piece counts its
+copies across families and, separately, the files they are in, each once.
+Candle's `RotaryEmbedding` has 68 copies in 39 files. A copy outside every
+end point is a shared version the others could call. Each family lists the
+open pull requests that edit one of its copies. Families that look similar
+in text may still differ in what the names stand for: a model and its
+quantized copy read the same but use `Linear` and `QMatMul`, so their
+shared version would have to be generic over its weights.
 
 For each open pull request, `repeats` compares the items it adds with the
 revision's items in other files. A copy removed in one place and an item

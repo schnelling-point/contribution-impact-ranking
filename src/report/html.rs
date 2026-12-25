@@ -2681,8 +2681,8 @@ fn repeats(out: &mut String, report: &Report) {
          saving first. A shared version is a copy outside the end points, which the others \
          could call. When a topic is selected, only the groups its pull requests edit, copy or \
          replace are shown, each with all of its families.{unparsed}</p>\n<p class=\"note\">{} \
-         families containing {} copies, out of {} items compared; one shared version per family \
-         would replace {} lines. {} families already have a shared version, and open pull \
+         families containing {} copies in {}, out of {} items compared; one shared version per \
+         family would replace {} lines. {} families already have a shared version, and open pull \
          requests edit {} families. Of the open pull requests, {} copies of repeated code, and \
          {} <a href=\"#check-copies-code\">code from other files</a>.</p>",
         repeats.pieces.len(),
@@ -2692,6 +2692,7 @@ fn repeats(out: &mut String, report: &Report) {
         settings.min_tokens,
         repeats.families().count(),
         repeats.families().map(|f| f.copies.len()).sum::<usize>(),
+        counted(repeats.copied_files(), "file"),
         repeats.items,
         repeats.replaced(),
         repeats
@@ -2743,7 +2744,8 @@ fn repeats(out: &mut String, report: &Report) {
         let _ = writeln!(
             out,
             "<div class=\"entry\"{}>\n<h3 id=\"{}\">{}</h3>\n<p class=\"note\">{}, {} \
-             copies; one shared version per family would replace {} lines.</p>\n<table class=\"repeats\">\n\
+             copies in {}; one shared version per family would replace {} lines.</p>\n\
+             <table class=\"repeats\">\n\
              <thead><tr><th scope=\"col\">Item</th><th scope=\"col\">Copies</th>\
              <th scope=\"col\">Lines each</th><th scope=\"col\">Replaced</th>\
              <th scope=\"col\">Shared version</th><th scope=\"col\">Pull requests editing it\
@@ -2753,6 +2755,7 @@ fn repeats(out: &mut String, report: &Report) {
             esc(&piece.name),
             counted_as(piece.families.len(), "family", "families"),
             piece.copies(),
+            counted(piece.files(), "file"),
             piece.replaced()
         );
         for family in &piece.families {

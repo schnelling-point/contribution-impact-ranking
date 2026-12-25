@@ -387,10 +387,11 @@ pub fn text(report: &Report) -> String {
     line(
         &mut out,
         &format!(
-            "repeated code: {} families of {} copies, among the {} items compared in {} files; \
-             one version of each would replace {} lines",
+            "repeated code: {} families of {} copies in {} files, among the {} items compared \
+             in {} files; one version of each would replace {} lines",
             repeats.families().count(),
             repeats.families().map(|f| f.copies.len()).sum::<usize>(),
+            repeats.copied_files(),
             repeats.items,
             repeats.files,
             repeats.replaced()
@@ -410,9 +411,11 @@ pub fn text(report: &Report) -> String {
         line(
             &mut out,
             &format!(
-                "  {}: {} lines; {}{more}",
+                "  {}: {} lines, {} copies in {} files; {}{more}",
                 piece.name,
                 piece.replaced(),
+                piece.copies(),
+                piece.files(),
                 families.join(", ")
             ),
         );
