@@ -1714,6 +1714,7 @@ fn a_consolidation_relates_to_the_pull_requests_that_copy_its_code() {
             like: copy("gemma.rs"),
             family: Some(rope),
             outside: true,
+            shares: true,
         };
         git.repeats.changes.extend([
             ChangeCopies {
@@ -1740,6 +1741,12 @@ fn a_consolidation_relates_to_the_pull_requests_that_copy_its_code() {
     );
     // A shared version isn't one more copy.
     assert!(rope.adding.iter().all(|c| c.number != 3668));
+    // Nor does it fail the copies-code check, though no model calls it yet.
+    let checks = &report.change(3668).unwrap().checks;
+    assert!(
+        checks.iter().all(|c| c.name() != "copies-code"),
+        "{checks:?}"
+    );
 
     // Each consolidation relates to the pull requests that edit or add
     // copies of the family, and they to it.

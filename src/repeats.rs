@@ -141,6 +141,12 @@ pub struct Added {
     /// not one more copy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside: bool,
+    /// It is a shared version: added outside every end point, in a family
+    /// with copies in end points, which could call it. It copies no end
+    /// point's code into another, so it isn't one more copy, whether or not
+    /// the change yet replaces any copy with a call to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shares: bool,
 }
 
 /// The copies of one family that a change replaces.
@@ -449,16 +455,15 @@ impl Repeats {
                 let Some(of) = &added.family else { continue };
                 let like = &added.like;
                 if let Some(at) = family(of, &like.file, &like.item, like.start) {
-                    // Outside every end point, it is a shared version that
-                    // the family's copies in end points could call.
-                    let (p, f) = at;
-                    let copies = &self.pieces[p].families[f].copies;
-                    let shares = added.outside && copies.iter().any(|c| c.endpoint.is_some());
-                    *(if shares { &mut sharing } else { &mut adding })
-                        .entry(at)
-                        .or_default()
-                        .entry(change.number)
-                        .or_default() += 1;
+                    *(if added.shares {
+                        &mut sharing
+                    } else {
+                        &mut adding
+                    })
+                    .entry(at)
+                    .or_default()
+                    .entry(change.number)
+                    .or_default() += 1;
                 }
             }
             for replaced in change.replaces.iter().filter(|r| r.count > 0) {
@@ -649,14 +654,35 @@ pub fn read(
         });
     }
     repeats.changes = map.changes(&heads)?;
-    mark_outside(&mut repeats.changes, endpoint);
+    mark_outside(&mut repeats, endpoint);
     Ok(repeats)
 }
 
-/// Marks the items `changes` add outside every end point, by `endpoint`.
-fn mark_outside(changes: &mut [ChangeCopies], endpoint: impl Fn(&str) -> Option<String>) {
-    for added in changes.iter_mut().flat_map(|c| &mut c.adds) {
+/// Marks the items the changes add outside every end point, by
+/// `endpoint`, and of those the shared versions: those like a copy whose
+/// family has copies in end points.
+fn mark_outside(repeats: &mut Repeats, endpoint: impl Fn(&str) -> Option<String>) {
+    // Whether each copy's family has a copy in an end point, by the piece's
+    // name and the copy's file, item and first line, as `Added::family`
+    // and `Added::like` name it.
+    let mut called: HashMap<(&str, &str, &str, usize), bool> = HashMap::new();
+    for piece in &repeats.pieces {
+        for family in &piece.families {
+            let in_one = family.copies.iter().any(|c| c.endpoint.is_some());
+            for copy in &family.copies {
+                let at = (piece.name.as_str(), copy.file.as_str());
+                called.insert((at.0, at.1, copy.item.as_str(), copy.start), in_one);
+            }
+        }
+    }
+    for added in repeats.changes.iter_mut().flat_map(|c| &mut c.adds) {
         added.outside = endpoint(&added.file).is_none();
+        let like = &added.like;
+        added.shares = added.outside
+            && added.family.as_ref().is_some_and(|of| {
+                let at = (of.piece.as_str(), like.file.as_str(), like.item.as_str());
+                called.get(&(at.0, at.1, at.2, like.start)) == Some(&true)
+            });
     }
 }
 
@@ -687,7 +713,7 @@ pub fn find(
 ) -> Result<Repeats> {
     let (mut repeats, map) = build(files, settings, &endpoint)?;
     repeats.changes = map.changes(heads)?;
-    mark_outside(&mut repeats.changes, &endpoint);
+    mark_outside(&mut repeats, &endpoint);
     Ok(repeats)
 }
 
@@ -1059,6 +1085,7 @@ impl Map<'_> {
                             ),
                             family: self.family[u].map(|f| self.refs[f].clone()),
                             outside: false,
+                            shares: false,
                         }),
                     ),
                     None => match best(&mut similar.into_iter()) {
@@ -1431,33 +1458,72 @@ mod tests {
 
     #[test]
     fn an_item_added_outside_every_end_point_is_marked() {
-        let added = |file: &str| Added {
+        let copy = |file: &str| CodeCopy {
             file: file.into(),
             item: "f".into(),
             start: 1,
             end: 10,
-            like: CodeCopy {
-                file: "models/a.rs".into(),
-                item: "f".into(),
-                start: 1,
-                end: 10,
-                tokens: 50,
-                similarity: 1.0,
-                endpoint: Some("models/a.rs".into()),
-            },
-            family: None,
-            outside: false,
+            tokens: 50,
+            similarity: 1.0,
+            endpoint: file.starts_with("models/").then(|| file.to_string()),
         };
-        let mut changes = vec![ChangeCopies {
-            number: 1,
-            adds: vec![added("nn/f.rs"), added("models/b.rs")],
-            replaces: Vec::new(),
-        }];
-        mark_outside(&mut changes, |path| {
+        let family = |copies: Vec<CodeCopy>| Family {
+            copies,
+            changes: Vec::new(),
+            adding: Vec::new(),
+            sharing: Vec::new(),
+            replacing: Vec::new(),
+            class: None,
+        };
+        // One family copied across models, and one only outside them.
+        let models = family(vec![copy("models/a.rs"), copy("models/c.rs")]);
+        let helpers = family(vec![copy("nn/x.rs"), copy("nn/y.rs")]);
+        let reference = |f: &Family| FamilyRef {
+            piece: "f".into(),
+            name: f.name().to_string(),
+            copies: f.copies.len(),
+            shared: Vec::new(),
+        };
+        let added = |file: &str, like: &str, family: Option<&Family>| Added {
+            file: file.into(),
+            item: "f".into(),
+            start: 1,
+            end: 10,
+            like: copy(like),
+            family: family.map(reference),
+            outside: false,
+            shares: false,
+        };
+        let mut repeats = Repeats {
+            changes: vec![ChangeCopies {
+                number: 1,
+                adds: vec![
+                    added("nn/f.rs", "models/a.rs", Some(&models)),
+                    added("models/b.rs", "models/a.rs", Some(&models)),
+                    added("nn/g.rs", "nn/x.rs", Some(&helpers)),
+                    added("nn/h.rs", "models/a.rs", None),
+                ],
+                replaces: Vec::new(),
+            }],
+            pieces: vec![Piece {
+                name: "f".into(),
+                families: vec![models.clone(), helpers.clone()],
+            }],
+            ..Default::default()
+        };
+        mark_outside(&mut repeats, |path| {
             path.starts_with("models/").then(|| path.to_string())
         });
-        let outside: Vec<bool> = changes[0].adds.iter().map(|a| a.outside).collect();
-        assert_eq!(outside, [true, false]);
+        let marks: Vec<(bool, bool)> = (repeats.changes[0].adds.iter())
+            .map(|a| (a.outside, a.shares))
+            .collect();
+        // Only the first is a shared version: the second is in a model,
+        // the third copies code no model has, the fourth is like code in
+        // no family.
+        assert_eq!(
+            marks,
+            [(true, true), (false, false), (true, false), (true, false)]
+        );
     }
 
     #[test]
@@ -1498,6 +1564,7 @@ mod tests {
             like,
             family: Some(reference(family)),
             outside: false,
+            shares: false,
         };
         let (like_first, like_second) = (
             added(copy("b.rs", 1), &first),

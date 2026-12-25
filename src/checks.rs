@@ -38,7 +38,9 @@
 //!   file at the revision (see [`crate::repeats::ChangeCopies`]), which one
 //!   shared version could serve, as a new model's `RotaryEmbedding` is like
 //!   the ones many other models define. Moving code isn't copying it, and
-//!   neither is adding a shared version that replaces copies.
+//!   neither is adding a shared version (outside every end point, of code
+//!   that end points copy), whether or not the change yet replaces copies
+//!   with calls to it.
 //! - *Too large for one review:* more effective lines than one review
 //!   covers (`[size] one_review`). Reviewers find fewer defects when they
 //!   review more than about 400 lines, or an hour's worth, at a time
@@ -368,12 +370,12 @@ pub fn edits_others(
     (!adds.is_empty() && !edits.is_empty()).then_some(Check::EditsOthers { adds, edits })
 }
 
-/// The items added by change `number` that copy code at the revision.
+/// The items added by change `number` that copy code at the revision,
+/// leaving out the shared versions it adds (see [`Added::shares`]).
 pub fn copies_code(number: u64, repeats: &Repeats) -> Option<Check> {
-    let copies = repeats.of(number).map_or(&[][..], |c| c.adds.as_slice());
-    (!copies.is_empty()).then(|| Check::CopiesCode {
-        copies: copies.to_vec(),
-    })
+    let adds = repeats.of(number).map_or(&[][..], |c| c.adds.as_slice());
+    let copies: Vec<Added> = adds.iter().filter(|a| !a.shares).cloned().collect();
+    (!copies.is_empty()).then_some(Check::CopiesCode { copies })
 }
 
 /// Whether `size` is more than one review covers.
