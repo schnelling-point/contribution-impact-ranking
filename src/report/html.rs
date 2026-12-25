@@ -28,7 +28,7 @@ use crate::fixes::How;
 use crate::fork::{BuildBreak, BuiltPlan};
 use crate::manifest::Landing;
 use crate::order::Lane;
-use crate::repeats::{self, Added, CodeCopy, Family, Repeats, Totals};
+use crate::repeats::{self, Added, CodeCopy, Family, Piece, Repeats, Totals};
 use crate::scores::Tier;
 use crate::severity::Severity;
 use crate::together::{self as plans, Plan};
@@ -850,6 +850,23 @@ fn summary(out: &mut String, report: &Report) {
         }),
         endpoints.join(", ")
     );
+}
+
+/// A piece's note: `7 families, 68 copies in 39 files; one shared version
+/// per family would replace 995 lines.`, and what open pull requests do to
+/// its copies.
+fn piece_note(piece: &Piece) -> String {
+    format!(
+        "{}, {} copies in {}; one shared version per family would replace {} lines.{}",
+        counted_as(piece.families.len(), "family", "families"),
+        piece.copies(),
+        counted(piece.files(), "file"),
+        piece.replaced(),
+        match describe_piece_copying(piece) {
+            Some(copying) => format!(" {copying}."),
+            None => String::new(),
+        }
+    )
 }
 
 /// The key a class has in the page's filter of repeated code: its kind of
@@ -2809,10 +2826,34 @@ fn repeats(out: &mut String, report: &Report) {
             .collect();
         changes.sort_unstable();
         changes.dedup();
+        // A piece with families of several classes has a note for each,
+        // which the filter of end points shows in place of the whole's.
+        let classes: BTreeSet<Option<&str>> =
+            piece.families.iter().map(|f| f.class.as_deref()).collect();
+        let note = if classes.len() < 2 {
+            piece_note(piece)
+        } else {
+            let mut note = format!("<span data-class-totals=\"\">{}</span>", piece_note(piece));
+            for class in classes {
+                let part = Piece {
+                    name: piece.name.clone(),
+                    families: (piece.families.iter())
+                        .filter(|f| f.class.as_deref() == class)
+                        .cloned()
+                        .collect(),
+                };
+                let _ = write!(
+                    note,
+                    "<span data-class-totals=\"{}\" class=\"off-class\">{}</span>",
+                    esc(class_key(class)),
+                    piece_note(&part)
+                );
+            }
+            note
+        };
         let _ = writeln!(
             out,
-            "<div class=\"entry\"{}>\n<h3 id=\"{}\">{}</h3>\n<p class=\"note\">{}, {} \
-             copies in {}; one shared version per family would replace {} lines.{}</p>\n\
+            "<div class=\"entry\"{}>\n<h3 id=\"{}\">{}</h3>\n<p class=\"note\">{note}</p>\n\
              <table class=\"repeats\">\n\
              <thead><tr><th scope=\"col\">Item</th><th scope=\"col\">Copies</th>\
              <th scope=\"col\">Lines each</th><th scope=\"col\">Replaced</th>\
@@ -2821,14 +2862,6 @@ fn repeats(out: &mut String, report: &Report) {
             change_topics(report, &changes),
             repeat_id(&piece.name),
             esc(&piece.name),
-            counted_as(piece.families.len(), "family", "families"),
-            piece.copies(),
-            counted(piece.files(), "file"),
-            piece.replaced(),
-            match describe_piece_copying(piece) {
-                Some(copying) => format!(" {copying}."),
-                None => String::new(),
-            }
         );
         for family in &piece.families {
             let others = family.other_names();

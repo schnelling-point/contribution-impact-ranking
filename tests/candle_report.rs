@@ -1120,6 +1120,25 @@ fn repeated_code_is_mapped_with_its_copies_and_the_pull_requests_editing_them() 
         "<span data-class-totals=\"(outside)\" class=\"off-class\">Outside every end point, \
          26 families"
     ));
+    // A piece with families of two classes has a note for each, which the
+    // filter shows in place of the whole's. No piece of Candle's has, so
+    // one of RoPE's families is taken to be in a backend.
+    let (mut mixed, mixed_views) = self::views();
+    let rope = &mut mixed.repeats.pieces[3];
+    rope.families[6].class = Some("backends".into());
+    let lines = rope.families[6].replaced();
+    let whole = rope.replaced();
+    let html_mixed = report::html(&mixed, &mixed_views).unwrap();
+    let note = part(&html_mixed, "<h3 id=\"repeat-RotaryEmbedding\">");
+    assert!(note.contains(&format!(
+        "<p class=\"note\"><span data-class-totals=\"\">7 families, 68 copies in 39 files; one \
+         shared version per family would replace {whole} lines. 3 open pull requests add 6 \
+         copies.</span><span data-class-totals=\"backends\" class=\"off-class\">1 family, 2 \
+         copies in 2 files; one shared version per family would replace {lines} lines.</span>\
+         <span data-class-totals=\"models\" class=\"off-class\">6 families, 66 copies in "
+    )));
+    // A piece of one class has one note.
+    assert!(!piece.contains("<p class=\"note\"><span"));
     // The overview's line has the same choice.
     assert!(html.contains(
         "<li><span data-class-totals=\"\"><a href=\"#repeats\">162 pieces of repeated code</a> \
