@@ -1760,14 +1760,15 @@
   // The zoom. One value, state.z, from 1 to 3, shared by every list on
   // the page: at 1 an item is its line, at 2 its gist (and, for a pull
   // request, why it is where it is; for an issue, its notes), at 3 its
-  // facts too. Between two levels the lower text morphs into the upper:
-  // the words the two share slide from their place in one to their place
-  // in the other and the rest fade. Which words those are is decided in
-  // Rust (the anchors of a Ladder in src/views.rs); this script measures
-  // where each word lies at either level and moves it. Nothing is
-  // generated here. When the gesture ends, z settles on an integer. Rows
-  // outside the viewport are left alone while a gesture lasts and set
-  // when it settles.
+  // facts too. Between two levels the lower text grows into the upper:
+  // the words the two share stay, the upper's own words open up between
+  // and around them from nothing, the lower's own close, and the text
+  // reflows as they do, so the box lengthens with it. Which words are
+  // shared is decided in Rust (the anchors of a Ladder in src/views.rs).
+  // Nothing is generated here. Everything a morph needs to measure is
+  // measured once as it starts, so its frames only write. When the
+  // gesture ends, z settles on an integer. Rows outside the viewport are
+  // left alone while a gesture lasts and set when it settles.
 
   const Z_MIN = 1, Z_MAX = 3;
   const LEVELS = [[1, 'Lines', 'One line per item (-)'], [2, 'Gists', 'A sentence per item'], [3, 'Facts', 'Every item open (=)']];
@@ -1793,9 +1794,9 @@
     if (el.dataset.issue) return V.issue_ladders[el.dataset.issue] || null;
     return null;
   }
-  // What the zoom keeps of a rung element: its two texts, their anchors
-  // and its title as written; once a morph starts, where each word lies
-  // at either level and the words in flight.
+  // What the zoom keeps of a rung element: its two texts, their words
+  // merged in order, and its title as written; while it morphs, a span
+  // for each word.
   const known = new WeakMap();
   function rungOf(el) {
     let m = known.get(el);
@@ -1807,74 +1808,68 @@
     // A title marked as standing in for an unwritten line is itself the
     // title as written; its tooltip is the reason, not a title.
     const title = el.dataset.unwritten ? lower : el.title || lower;
-    m = { lower, upper, anchors, title, measured: null, flight: null };
+    m = { lower, upper, words: merged(lower, upper, anchors), title, flight: null };
     known.set(el, m);
     return m;
   }
-  // Where each word of a rung sits at the lower level and at the upper,
-  // relative to the rung's block, found by laying each text out in place
-  // at the block's current width. The upper text wraps; the lower is laid
-  // out as its list shows it.
-  function measure(el, m) {
-    const box = el.parentElement;
-    const width = box.clientWidth;
-    if (m.measured && m.measured.width === width) return m.measured;
-    const wrapped = box.classList.contains('z-wrap');
-    box.classList.remove('z-morph');
-    const lay = (text, wrap) => {
-      box.classList.toggle('z-wrap', wrap);
-      const spans = wordsOf(text).map((w) => h('span', {}, w));
-      el.replaceChildren(...spans.flatMap((s, i) => (i ? [' ', s] : [s])));
-      const o = box.getBoundingClientRect();
-      const x0 = o.left + box.clientLeft, y0 = o.top + box.clientTop;
-      const boxes = spans.map((s) => {
-        const b = s.getBoundingClientRect();
-        return { x: b.left - x0, y: b.top - y0, h: b.height };
-      });
-      return { boxes, bottom: boxes.reduce((y, b) => Math.max(y, b.y + b.h), 0) };
-    };
-    m.measured = { width, a: lay(m.lower, false), b: lay(m.upper, true) };
-    m.flight = null;
-    el.replaceChildren();
-    box.classList.toggle('z-wrap', wrapped);
-    return m.measured;
-  }
-  // One frame of a rung's morph at fraction t from its lower text to its
-  // upper. An anchored word flies between its two places; one more than
-  // two lines apart fades out and in instead.
-  function morph(el, m, t) {
-    const box = el.parentElement;
-    const { a, b } = measure(el, m);
-    if (!m.flight) {
-      const delta = b.bottom - a.bottom;
-      const toUpper = new Map(), toLower = new Map();
-      for (const [i, j] of m.anchors) {
-        const from = a.boxes[i], to = b.boxes[j];
-        if (from && to && Math.abs(to.y - from.y) <= 2.5 * from.h) {
-          toUpper.set(i, j);
-          toLower.set(j, i);
+  // The two texts as one run of words: a word the anchors pair is kept,
+  // one only the lower text has is dropped, and one only the upper has is
+  // added. Anchors pair words in order, as a longest common subsequence
+  // does, and leave out words with no letters or digits (a > sign); in a
+  // gap between two anchors, the same word in both texts is kept too, so
+  // it doesn't shrink in one place while it grows in another. Otherwise
+  // the dropped words of a gap come before the added.
+  function merged(lower, upper, anchors) {
+    const a = wordsOf(lower), b = wordsOf(upper);
+    const words = [];
+    let i = 0, j = 0;
+    const gap = (x, y) => {
+      while (i < x || j < y) {
+        const at = b.indexOf(a[i], j);
+        if (i < x && at >= 0 && at < y) {
+          while (j < at) words.push({ kind: 'add', text: b[j++] });
+          words.push({ kind: 'keep', text: a[i++], upper: b[j++] });
+        } else if (i < x) {
+          words.push({ kind: 'drop', text: a[i++] });
+        } else {
+          words.push({ kind: 'add', text: b[j++] });
         }
       }
-      const flies = [];
-      wordsOf(m.lower).forEach((w, i) => flies.push({
-        el: h('span', { class: 'z-fly' }, w), from: a.boxes[i], to: toUpper.has(i) ? b.boxes[toUpper.get(i)] : null,
-      }));
-      wordsOf(m.upper).forEach((w, j) => {
-        if (!toLower.has(j)) flies.push({ el: h('span', { class: 'z-fly' }, w), from: null, to: b.boxes[j] });
-      });
-      const space = h('span', { class: 'z-space' });
-      el.replaceChildren(h('span', { class: 'z-ph' }, delta >= 0 ? m.lower : m.upper), space, ...flies.map((f) => f.el));
-      box.classList.add('z-morph');
-      box.classList.toggle('z-wrap', delta < 0);
-      m.flight = { flies, space, delta };
+    };
+    for (const [x, y] of [...anchors, [a.length, b.length]]) {
+      if (x < i || y < j) continue;
+      gap(x, y);
+      if (x < a.length) words.push({ kind: 'keep', text: a[i++], upper: b[j++] });
     }
-    const { flies, space, delta } = m.flight;
-    for (const f of flies) {
-      const at = f.from && f.to ? { x: lerp(f.from.x, f.to.x, t), y: lerp(f.from.y, f.to.y, t) } : f.from || f.to;
-      f.el.style.transform = 'translate(' + at.x.toFixed(1) + 'px,' + at.y.toFixed(1) + 'px)';
-      f.el.style.opacity = f.from && f.to ? '' : String(f.from ? 1 - t : t);
-    }
-    space.style.height = (delta >= 0 ? delta * t : -delta * (1 - t)).toFixed(1) + 'px';
+    return words;
+  }
+  // A rung about to morph: a span per word, each holding the space after
+  // it, so a word that grows or shrinks takes its space along. The block
+  // wraps from the start, so its lines can grow. Writes only.
+  function startFlight(el, m) {
+    const last = m.words.length - 1;
+    const spans = m.words.map((w, k) => h('span', {}, w.text + (k < last ? ' ' : '')));
+    el.replaceChildren(...spans);
+    el.parentElement.classList.add('z-wrap');
+    m.flight = { spans };
+  }
+  // One frame of a rung's morph at fraction t from its lower text to its
+  // upper: each added word grows from nothing to its full size and each
+  // dropped one shrinks away, fading as it goes, and the text reflows
+  // around them. A kept word the two texts write differently (a comma
+  // after it) changes halfway.
+  function morph(m, t) {
+    const last = m.words.length - 1;
+    m.words.forEach((w, k) => {
+      const span = m.flight.spans[k];
+      if (w.kind === 'keep') {
+        if (w.upper !== w.text) span.textContent = (t < 0.5 ? w.text : w.upper) + (k < last ? ' ' : '');
+        return;
+      }
+      const f = w.kind === 'add' ? t : 1 - t;
+      span.style.fontSize = f.toFixed(3) + 'em';
+      span.style.opacity = f.toFixed(3);
+    });
   }
   // A rung at rest, showing one text.
   function settleRung(el, m, upper) {
@@ -1882,25 +1877,14 @@
     if (m.flight || el.textContent !== text) el.textContent = text;
     m.flight = null;
     const box = el.parentElement;
-    box.classList.remove('z-morph');
     box.classList.toggle('z-wrap', upper);
   }
 
   // The parts around a rung that come and go with the levels: hidden at
   // 0, their full size at 1, and between, clipped to a fraction of their
-  // natural height.
-  const naturals = new WeakMap();
-  function natural(el) {
-    const width = el.clientWidth;
-    const c = naturals.get(el);
-    if (c && c.width === width) return c.height;
-    const was = el.style.height;
-    el.style.height = '';
-    const height = el.offsetHeight;
-    el.style.height = was;
-    naturals.set(el, { width, height });
-    return height;
-  }
+  // natural height, which applyZoom reads before any frame writes.
+  let naturals = new WeakMap();
+  window.addEventListener('resize', () => { naturals = new WeakMap(); });
   function grow(el, t) {
     if (!el) return;
     if (t <= 0) {
@@ -1915,22 +1899,23 @@
       return;
     }
     el.classList.add('z-grow');
-    el.style.height = (natural(el) * t).toFixed(1) + 'px';
+    el.style.height = (naturals.get(el) * t).toFixed(1) + 'px';
     el.style.opacity = String(t);
   }
   // The title as written, under an issue whose line stands in for it.
   function titled(box, m, t) {
-    if (m.title === m.lower) return;
+    if (m.title === m.lower) return null;
     let el = box.querySelector(':scope > small.z-titled');
     if (!el) {
-      if (t <= 0) return;
+      if (t <= 0) return null;
       el = h('small', { class: 'z-titled' }, 'Title as written: ' + m.title);
       box.append(el);
     }
-    grow(el, t);
+    return el;
   }
   // A pull request's details: present when its row is open or the zoom
   // asks for them, and between levels 2 and 3, a fraction of their height.
+  // Returns what grows and by how much, if anything does.
   function facts(tr, n, t) {
     const next = tr.nextElementSibling;
     let detail = next && next.classList.contains('detail') ? next : null;
@@ -1938,34 +1923,38 @@
     if (!open && t <= 0) {
       if (detail) detail.remove();
       markOpen(tr, false);
-      return;
+      return null;
     }
     if (!detail) {
       detail = detailEl(n);
       tr.after(detail);
     }
     markOpen(tr, true);
-    grow(detail.querySelector('.z-facts'), open ? 1 : t);
+    return [detail.querySelector('.z-facts'), open ? 1 : t];
   }
   function markOpen(tr, open) {
     tr.classList.toggle('open', open);
     tr.querySelector('.expand').setAttribute('aria-expanded', String(open));
   }
-  function extras(el, m, z) {
+  // The parts around rung `el` at z, and how much of each shows, added
+  // to `out` as [element, fraction]. Creates the parts that come into
+  // being (the details, the title as written) but sets no sizes.
+  function extras(el, m, z, out) {
     const t1 = clamp01(z - 1), t2 = clamp01(z - 2);
     const box = el.parentElement;
     const tr = el.closest('tr.row');
     if (tr) {
-      grow(tr.querySelector('.why'), t1);
-      facts(tr, Number(tr.dataset.n), t2);
+      out.push([tr.querySelector('.why'), t1]);
+      const f = facts(tr, Number(tr.dataset.n), t2);
+      if (f) out.push(f);
     } else if (box.matches('td.issue')) {
-      grow(box.querySelector(':scope > small:not(.z-titled)'), t1);
-      titled(box, m, t2);
+      out.push([box.querySelector(':scope > small:not(.z-titled)'), t1]);
+      out.push([titled(box, m, t2), t2]);
     } else if (box.matches('p')) {
-      titled(box, m, t2);
+      out.push([titled(box, m, t2), t2]);
     } else {
       const li = el.closest('li');
-      if (li) grow(li.querySelector(':scope > small'), t1);
+      if (li) out.push([li.querySelector(':scope > small'), t1]);
     }
   }
 
@@ -1977,6 +1966,9 @@
     if (!rungList) rungList = [...document.getElementById(state.tab).querySelectorAll('.rung')];
     return rungList;
   }
+  // Sets every rung in view to z, or at rest every rung of the tab, in
+  // three passes so the page is laid out once: what changes shape, then
+  // what must be measured, then sizes.
   function applyZoom(z) {
     const list = tabRungs();
     const resting = atRest(z);
@@ -1987,13 +1979,28 @@
       }));
     }
     const t1 = clamp01(z - 1);
-    for (const el of list) {
-      if (!resting && !inView.has(el)) continue;
+    const rungs = resting ? list : list.filter((el) => inView.has(el));
+    const parts = [];
+    for (const el of rungs) {
       const m = rungOf(el);
-      if (t1 > 0 && t1 < 1) morph(el, m, t1);
-      else settleRung(el, m, t1 >= 1);
-      extras(el, m, z);
+      if (t1 > 0 && t1 < 1) {
+        if (!m.flight) startFlight(el, m);
+      } else {
+        settleRung(el, m, t1 >= 1);
+      }
+      extras(el, m, z, parts);
     }
+    const measured = parts.filter(([el, t]) => el && t > 0 && t < 1 && !naturals.has(el));
+    for (const [el] of measured) {
+      el.classList.remove('z-hidden', 'z-grow');
+      el.style.height = '';
+    }
+    for (const [el] of measured) naturals.set(el, el.offsetHeight);
+    for (const el of rungs) {
+      const m = known.get(el);
+      if (m.flight) morph(m, t1);
+    }
+    for (const [el, t] of parts) grow(el, t);
     main.dataset.z = String(Math.round(z));
   }
 
@@ -2036,11 +2043,14 @@
   }
   function animateTo(target) {
     const from = state.z, dz = target - from, t0 = performance.now();
-    const span = still() ? 0 : 160 + 120 * Math.min(1, Math.abs(dz));
+    const span = still() ? 0 : 320 + 160 * Math.min(1, Math.abs(dz));
     if (anim) cancelAnimationFrame(anim);
+    // Moving at once and slowing into place, so a key answers straight
+    // away and the growth still reads as one motion.
+    const ease = (k) => 1 - Math.pow(1 - k, 2.5);
     const step = (now) => {
       const k = span ? Math.min(1, (now - t0) / span) : 1;
-      state.z = k < 1 ? from + dz * (1 - Math.pow(1 - k, 3)) : target;
+      state.z = k < 1 ? from + dz * ease(k) : target;
       applyZoom(state.z);
       keepAnchor();
       if (k < 1) {
