@@ -70,6 +70,48 @@ pub struct Config {
     /// How the target's fork is built and tested (see [`Fork`]).
     #[serde(default)]
     pub fork: Fork,
+    /// Plans: open issues or pull requests that set out a larger change,
+    /// and the open work they bear on (see [`Plan`]).
+    #[serde(default)]
+    pub plans: Vec<Plan>,
+}
+
+/// An open issue or pull request that sets out a larger change: one shared
+/// piece in place of many copies, a redesign, or a new backend. A change
+/// is in its scope when it has one of its topics or its title matches.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    /// The issue or pull request that sets it out.
+    pub number: u64,
+    /// A short name for it, shown on the page.
+    pub name: String,
+    pub kind: PlanKind,
+    /// A change with one of these topics is in its scope.
+    #[serde(default)]
+    pub topics: Vec<String>,
+    /// A change whose title matches this is in its scope.
+    pub title: Option<String>,
+    /// A change whose title matches this is not.
+    pub title_not: Option<String>,
+    /// What a maintainer said about the work in its scope until it lands,
+    /// with who said it, where and when; shown beside that work.
+    pub said: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlanKind {
+    /// One shared piece in place of what each model has its own copy of.
+    /// A change in its scope that is not a fix and patches one model's
+    /// copy, changing nothing shared, may close: it is in the plan's way.
+    Shared,
+    /// A redesign of what its scope covers. Fixes in its scope are still
+    /// wanted until it lands; nothing in it may close for the plan.
+    Revamp,
+    /// A new piece several changes each implement: they are listed
+    /// together, to pick one, and none may close for the plan.
+    Alternatives,
 }
 
 /// The target's fork: a branch of its revision with the set of open pull
@@ -864,6 +906,28 @@ impl Config {
             }
         }
 
+        for (i, plan) in self.plans.iter().enumerate() {
+            let at = format!("plans[{i}]");
+            for topic in &plan.topics {
+                if !self.topics.contains_key(topic) {
+                    problems.push(problem(
+                        format!("{at}.topics"),
+                        format!("`{topic}` is not a topic"),
+                    ));
+                }
+            }
+            if plan.topics.is_empty() && plan.title.is_none() {
+                problems.push(problem(&at, "has neither topics nor a title"));
+            }
+            for (key, pattern) in [("title", &plan.title), ("title_not", &plan.title_not)] {
+                if let Some(pattern) = pattern
+                    && let Err(err) = title_regex(pattern)
+                {
+                    problems.push(problem(format!("{at}.{key}"), err));
+                }
+            }
+        }
+
         for (name, machine) in &self.machines {
             let at = format!("machines.{name}");
             compile_all(
@@ -1603,6 +1667,32 @@ mod tests {
         ))
         .unwrap();
         assert!(endpoints["experiments"].is_empty());
+    }
+
+    #[test]
+    fn a_plan_names_topics_that_exist_and_valid_titles() {
+        let problems = check(&format!(
+            "{HEADER}
+            [endpoints.models]
+            paths = [\"models/*\"]
+            [[topics.rope]]
+            title = \"rope\"
+            [[plans]]
+            number = 1
+            name = \"one rope\"
+            kind = \"shared\"
+            topics = [\"rope\", \"attention\"]
+            title_not = \"(\"
+            [[plans]]
+            number = 2
+            name = \"nothing\"
+            kind = \"revamp\""
+        ))
+        .unwrap_err();
+        assert_eq!(
+            locations(&problems),
+            ["plans[0].topics", "plans[0].title_not", "plans[1]"]
+        );
     }
 
     #[test]

@@ -531,13 +531,34 @@ lists them by reason, in review order:
 - **Done already**: it breaks already merged, bumps what the revision has,
   or fixes a closed issue.
 - **The same work as an earlier one**: it breaks duplicates.
+- **In the way of a plan**: not a fix, in a shared plan's scope, it
+  touches exactly one model and changes no shared file.
 - **Abandoned**: not a fix, quiet for a year or more, conflicts with the
   revision, and no votes, its own or through an issue.
 - **Unrequested and left**: not a fix, no votes, fixes no issue, and quiet
   for six months or more.
 
-A fix is never listed for being quiet or unrequested: a bug fix waits on a
-reviewer, not on someone asking for it. The reason is `may_close` in
+A fix is never listed for being quiet, unrequested or in a plan's way: a
+bug fix waits on a reviewer, not on someone asking for it, and not on a
+redesign.
+
+**Plans.** A target lists the issues and pull requests that set out a
+larger change, each with a scope of topics or a title pattern. Three
+kinds:
+
+- **Shared**: one piece in place of what each model copies (Candle #4346:
+  one rotary embedding, one attention path, one KV cache). A change that
+  patches one model's copy is better done once, in the plan, so it is in
+  the plan's way; one that improves the shared piece is not, since it
+  changes a shared file.
+- **Revamp**: a redesign of its scope (Candle #3467, the lazy backend,
+  which will revamp backprop). Its fixes are listed as still wanted, with
+  what a maintainer said (`said`), and none may close for it.
+- **Alternatives**: a new piece that several changes implement (Candle
+  #1810 Vulkan, #344 WebGPU), listed together to pick one.
+
+The May close tab lists each plan with the work it bears on; the plans
+are `plans` in `report.json`. The reason is `may_close` in
 `report.json` and the CSV. A person decides; the list says where to look
 first.
 
@@ -1002,6 +1023,9 @@ document the schema:
 - `[repeats]`: `skip`, `similarity` and `min_tokens`
 - `[fork]`: `keep` and `[[fork.steps]]`; `[fork.sandbox]`: `image`,
   `pull`, `setup`, `env`, `fetch` and `network`
+- `[[plans]]`: `number`, `name`, `kind` (`shared`, `revamp` or
+  `alternatives`), `topics`, `title`, `title_not` and `said` (see
+  [May close](#may-close))
 
 `check-config` validates a config against a revision of a local clone.
 

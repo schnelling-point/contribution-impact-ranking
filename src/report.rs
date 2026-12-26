@@ -20,7 +20,7 @@ use crate::checks::{Check, Checker, LandedBump, Subject};
 use crate::claims::{self, Claims};
 use crate::classify::{Classifier, Touch};
 use crate::codegraph::CodeGraph;
-use crate::config::{Rank, Stacks, Waiting};
+use crate::config::{Plan, PlanKind, Rank, Stacks, Waiting, title_regex};
 use crate::conflicts::Conflicts;
 use crate::fixes::{Finder, How};
 use crate::fixtures::to_ascii_json;
@@ -124,6 +124,24 @@ pub struct Report {
     /// the line under the page's heading. It isn't part of the JSON.
     #[serde(skip)]
     pub about: Option<String>,
+    /// The target's plans, each with the open pull requests in its scope
+    /// (see [`Report::apply_plans`]).
+    pub plans: Vec<PlanReport>,
+}
+
+/// A plan from the target's config (see [`crate::config::Plan`]), with
+/// the open pull requests it bears on.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanReport {
+    pub number: u64,
+    pub name: String,
+    pub kind: PlanKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// For a shared plan, the pull requests in its way; for a revamp, the
+    /// fixes in its scope; for alternatives, the implementations. In
+    /// review order.
+    pub changes: Vec<u64>,
 }
 
 /// The rules in the target's config that set a change's risk tier and
@@ -252,6 +270,9 @@ pub struct ChangeReport {
     /// The principle checks it breaks, in the order of
     /// [`crate::checks::NAMES`].
     pub checks: Vec<Check>,
+    /// The plans it bears on (see [`PlanReport::changes`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<u64>,
     /// Why it may be closed rather than reviewed, if it looks that way
     /// (see [`MayClose`]). A person still decides.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -586,6 +607,10 @@ pub enum MayClose {
     Superseded { checks: Vec<String> },
     /// It duplicates open pull requests opened before it, which are kept.
     Duplicate { earlier: Vec<u64> },
+    /// Not a fix, it patches one model's copy of what a shared plan
+    /// replaces with one piece, and changes nothing shared: it is in the
+    /// plan's way.
+    Covered { plan: u64 },
     /// Not a fix, quiet for [`ABANDONED_DAYS`] or more, no longer merges
     /// onto the revision, and no votes.
     Abandoned { quiet_days: i64 },
@@ -608,6 +633,7 @@ impl MayClose {
         match self {
             MayClose::Superseded { .. } => "superseded",
             MayClose::Duplicate { .. } => "duplicate",
+            MayClose::Covered { .. } => "covered",
             MayClose::Abandoned { .. } => "abandoned",
             MayClose::Unrequested { .. } => "unrequested",
         }
@@ -866,6 +892,74 @@ pub fn related<'a>(items: &'a [Item], numbers: &[u64]) -> Vec<&'a Item> {
 }
 
 impl Report {
+    /// Files the open pull requests under the `plans` they bear on. A
+    /// change in a shared plan's scope that is not a fix, touches exactly
+    /// one model and changes no shared file, all its files listed, is in
+    /// the plan's way, and may close for it unless it may close for a
+    /// stronger reason (done already or a duplicate). A revamp lists the fixes in its scope, and
+    /// alternatives list every change in theirs; neither closes anything.
+    /// `items` are the snapshot's, which say which changes are open.
+    pub fn apply_plans(&mut self, plans: &[Plan], items: &[Item]) {
+        let open: BTreeSet<u64> = (items.iter())
+            .filter(|i| i.kind == ItemKind::Change && i.state == ItemState::Open)
+            .map(|i| i.number)
+            .collect();
+        let mut reports = Vec::new();
+        for plan in plans {
+            let title = plan.title.as_deref().and_then(|p| title_regex(p).ok());
+            let title_not = plan.title_not.as_deref().and_then(|p| title_regex(p).ok());
+            let in_scope = |change: &ChangeReport| {
+                let topic = (change.topics.iter()).any(|t| plan.topics.contains(&t.name));
+                let titled = title.as_ref().is_some_and(|re| re.is_match(&change.title));
+                let excluded = title_not
+                    .as_ref()
+                    .is_some_and(|re| re.is_match(&change.title));
+                (topic || titled) && !excluded
+            };
+            let mut changes: Vec<&mut ChangeReport> = (self.changes.iter_mut())
+                .filter(|c| open.contains(&c.number) && in_scope(c))
+                .filter(|c| match plan.kind {
+                    PlanKind::Shared => {
+                        // Only a complete file list shows that nothing
+                        // shared and no other model changes.
+                        c.fix.is_none()
+                            && c.files_listed as u64 >= c.file_count
+                            && c.shared_files.is_empty()
+                            && {
+                                let models = c.reach.get("models");
+                                models.map_or(0, |m| m.added.len() + m.edited.len()) == 1
+                            }
+                    }
+                    PlanKind::Revamp => c.fix.is_some(),
+                    PlanKind::Alternatives => true,
+                })
+                .collect();
+            changes.sort_by_key(|c| (c.lane, c.rank));
+            for change in &mut changes {
+                change.plans.push(plan.number);
+                let stronger = matches!(
+                    change.may_close,
+                    Some(
+                        MayClose::Superseded { .. }
+                            | MayClose::Duplicate { .. }
+                            | MayClose::Covered { .. }
+                    )
+                );
+                if plan.kind == PlanKind::Shared && !stronger {
+                    change.may_close = Some(MayClose::Covered { plan: plan.number });
+                }
+            }
+            reports.push(PlanReport {
+                number: plan.number,
+                name: plan.name.clone(),
+                kind: plan.kind,
+                said: plan.said.clone(),
+                changes: changes.iter().map(|c| c.number).collect(),
+            });
+        }
+        self.plans = reports;
+    }
+
     pub fn build(inputs: &Inputs) -> Report {
         let Inputs {
             repo,
@@ -1166,6 +1260,7 @@ impl Report {
                 beyond_manifests,
                 checks,
                 may_close: None,
+                plans: Vec::new(),
             });
         }
 
@@ -1421,6 +1516,7 @@ impl Report {
             together: Vec::new(),
             built: Vec::new(),
             about: None,
+            plans: Vec::new(),
             lanes,
             warnings: {
                 let mut warnings = warnings(gathered, inputs.rev);

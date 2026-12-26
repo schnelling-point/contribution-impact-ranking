@@ -4906,3 +4906,46 @@ fn pull_requests_that_may_close_are_filed_under_their_strongest_reason() {
     assert!(tab.contains("<a class=\"title\" href=\"#pr-3466\">"));
     assert!(tab.contains("not a fix, no votes or issue"));
 }
+
+#[test]
+fn plans_list_the_work_they_bear_on_and_close_only_what_is_in_the_way() {
+    let mut report = report();
+    let config: Config = toml::from_str(&candle_config()).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let items = Fixture::load(&root.join("tests/fixtures/huggingface-candle.json")).unwrap();
+    // A change whose files are not all listed may change something shared.
+    let mut partial = report_of(&[]);
+    partial
+        .changes
+        .iter_mut()
+        .find(|c| c.number == 3236)
+        .unwrap()
+        .file_count += 100;
+    partial.apply_plans(&config.plans, &items.items);
+    assert_eq!(partial.plans[0].changes, [3666]);
+    // A stronger reason is kept.
+    let earlier = MayClose::Duplicate { earlier: vec![1] };
+    report
+        .changes
+        .iter_mut()
+        .find(|c| c.number == 3666)
+        .unwrap()
+        .may_close = Some(earlier.clone());
+    report.apply_plans(&config.plans, &items.items);
+    let plan = |number: u64| report.plans.iter().find(|p| p.number == number).unwrap();
+    let reason = |number: u64| report.change(number).unwrap().may_close.clone();
+    // #3236 adds a KV cache to Qwen2 alone, and nothing shared.
+    assert_eq!(plan(4346).changes, [3236, 3666]);
+    assert_eq!(reason(3236), Some(MayClose::Covered { plan: 4346 }));
+    assert_eq!(reason(3666), Some(earlier));
+    // #3526 fixes RmsNorm's backward pass: wanted before the revamp, and
+    // not closed for it.
+    assert_eq!(plan(3467).changes, [3526]);
+    assert!(report.change(3526).unwrap().fix.is_some());
+    assert_eq!(reason(3526), None);
+    // Backends are listed to pick one, not closed.
+    assert_eq!(plan(1810).changes, [4110]);
+    assert_eq!(plan(344).changes, [3379]);
+    assert_eq!(reason(3379), None);
+    assert_eq!(report.change(3379).unwrap().plans, [344]);
+}

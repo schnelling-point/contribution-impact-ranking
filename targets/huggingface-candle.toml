@@ -512,6 +512,41 @@ labels = ["dependencies"]
 [[topics.dependencies]]
 title = '(?i)^bump\b|\(deps\)|\bdeps\b|dependenc(y|ies)'
 
+# Plans: issues and pull requests that set out a larger change, and the
+# open work they bear on. A shared plan makes one piece of what each model
+# copies: a change in its scope that is not a fix and patches one model's
+# copy, changing nothing shared, is in its way and may close. A revamp
+# redesigns its scope; fixes in it are still wanted until it lands. The
+# alternatives of a plan each implement it, to pick one.
+[[plans]]
+number = 4346
+name = "one RotaryEmbedding, one attention path, one KV cache"
+kind = "shared"
+topics = ["model-abstraction/kv-cache", "model-abstraction/rope"]
+title = '(?i)\bsdpa\b|attention'
+title_not = '(?i)mask'
+
+[[plans]]
+number = 3467
+name = "the lazy backend, and backprop revamped with it"
+kind = "revamp"
+topics = ["core-training"]
+said = "ivarflakstad on #4214, 2026-12-12: the large changes are taking longer than expected, so I'll try to get the current setup working properly."
+
+[[plans]]
+number = 1810
+name = "Vulkan support"
+kind = "alternatives"
+title = '(?i)vulkan'
+title_not = '(?i)^docs'
+
+[[plans]]
+number = 344
+name = "WebGPU support"
+kind = "alternatives"
+title = '(?i)\bwgpu\b|webgpu'
+title_not = '(?i)^docs'
+
 # Machines: what a change's code is specific to. A change is specific to a
 # machine when it changes a file under `paths`, or a Rust file whose added
 # or removed lines name one of `cfg` (outside `not(...)`) and no other

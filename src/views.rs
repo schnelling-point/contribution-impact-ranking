@@ -1508,6 +1508,7 @@ pub(crate) mod tests {
             beyond_manifests: 0,
             checks: Vec::new(),
             may_close: None,
+            plans: Vec::new(),
         }
     }
 
@@ -1563,6 +1564,7 @@ pub(crate) mod tests {
             together: Vec::new(),
             built: Vec::new(),
             about: Default::default(),
+            plans: Vec::new(),
             lanes,
             warnings: Vec::new(),
             one_review: 400.0,
