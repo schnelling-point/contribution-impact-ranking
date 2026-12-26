@@ -894,9 +894,9 @@ pub fn related<'a>(items: &'a [Item], numbers: &[u64]) -> Vec<&'a Item> {
 impl Report {
     /// Files the open pull requests under the `plans` they bear on. A
     /// change in a shared plan's scope that is not a fix, touches exactly
-    /// one model and changes no shared file is in the plan's way, and may
-    /// close for it unless it may close for a stronger reason (done
-    /// already or a duplicate). A revamp lists the fixes in its scope, and
+    /// one model and changes no shared file, all its files listed, is in
+    /// the plan's way, and may close for it unless it may close for a
+    /// stronger reason (done already or a duplicate). A revamp lists the fixes in its scope, and
     /// alternatives list every change in theirs; neither closes anything.
     /// `items` are the snapshot's, which say which changes are open.
     pub fn apply_plans(&mut self, plans: &[Plan], items: &[Item]) {
@@ -920,10 +920,15 @@ impl Report {
                 .filter(|c| open.contains(&c.number) && in_scope(c))
                 .filter(|c| match plan.kind {
                     PlanKind::Shared => {
-                        c.fix.is_none() && c.shared_files.is_empty() && {
-                            let models = c.reach.get("models");
-                            models.map_or(0, |m| m.added.len() + m.edited.len()) == 1
-                        }
+                        // Only a complete file list shows that nothing
+                        // shared and no other model changes.
+                        c.fix.is_none()
+                            && c.files_listed as u64 >= c.file_count
+                            && c.shared_files.is_empty()
+                            && {
+                                let models = c.reach.get("models");
+                                models.map_or(0, |m| m.added.len() + m.edited.len()) == 1
+                            }
                     }
                     PlanKind::Revamp => c.fix.is_some(),
                     PlanKind::Alternatives => true,

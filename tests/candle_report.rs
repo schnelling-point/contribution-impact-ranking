@@ -4913,6 +4913,16 @@ fn plans_list_the_work_they_bear_on_and_close_only_what_is_in_the_way() {
     let config: Config = toml::from_str(&candle_config()).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let items = Fixture::load(&root.join("tests/fixtures/huggingface-candle.json")).unwrap();
+    // A change whose files are not all listed may change something shared.
+    let mut partial = report_of(&[]);
+    partial
+        .changes
+        .iter_mut()
+        .find(|c| c.number == 3236)
+        .unwrap()
+        .file_count += 100;
+    partial.apply_plans(&config.plans, &items.items);
+    assert_eq!(partial.plans[0].changes, [3666]);
     // A stronger reason is kept.
     let earlier = MayClose::Duplicate { earlier: vec![1] };
     report
