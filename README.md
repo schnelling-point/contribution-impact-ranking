@@ -35,7 +35,11 @@ For each open pull request it works out:
   as an earlier one, abandoned (not a fix, quiet a year, conflicting, no
   votes), or
   unrequested and left (not a fix, no votes or issue, quiet six months),
-  each under the strongest reason. A fix is never listed for being quiet.
+  each under the strongest reason, or in the way of a plan: a target lists
+  the issues that set out a larger change, and a small patch to one model's
+  copy of what a plan shares is better done once. A fix is never listed
+  for being quiet or in a plan's way; a redesign's fixes are shown as
+  still wanted, beside what its maintainer said.
 - **Review order.** Each pull request goes into a lane by a risk tier based
   on what it edits: fast, standard or careful, plus a waiting lane for drafts
   and blocked work. Within a lane,

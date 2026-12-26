@@ -23,6 +23,7 @@ use super::text::{
 };
 use super::{BumpReport, BumpedDependency, ChangeReport, IssueReport, MayClose, Report, numbered};
 use crate::checks::{self, Check, LandedBump};
+use crate::config::PlanKind;
 use crate::conflicts::Conflict;
 use crate::fixes::How;
 use crate::fork::{BuildBreak, BuiltPlan};
@@ -499,7 +500,8 @@ fn todo(out: &mut String, report: &Report) {
     let _ = writeln!(
         out,
         "<div class=\"box\">\n<h3>May close {}</h3>\n<p class=\"hint\">Done already, the same \
-         work as an earlier one, abandoned, or unrequested and left. A person decides.</p>",
+         work as an earlier one, in a plan's way, abandoned, or unrequested and left. A person \
+         decides.</p>",
         tally(report, &close)
     );
     todo_list(out, report, &close, ASK, |change| {
@@ -617,6 +619,12 @@ const CLOSING: &[(&str, &str, &str)] = &[
         "Duplicates open pull requests opened before it; usually one in a cluster is kept.",
     ),
     (
+        "covered",
+        "In the way of a plan",
+        "Not a fix, it patches one model's own copy of what a plan below makes one shared \
+         piece, and changes nothing shared. Better done once, in the plan.",
+    ),
+    (
         "abandoned",
         "Abandoned",
         "Not a fix, quiet for a year or more, no longer merges onto the revision, and no \
@@ -682,6 +690,17 @@ fn closing_why(report: &Report, change: &ChangeReport) -> String {
         Some(MayClose::Duplicate { earlier }) => {
             format!("same work as {}, opened earlier", numbered(earlier))
         }
+        Some(MayClose::Covered { plan }) => {
+            let model = (change.reach.get("models"))
+                .and_then(|m| m.edited.first().or(m.added.first()))
+                .map_or("one model", |path| {
+                    path.rsplit('/')
+                        .next()
+                        .unwrap_or(path)
+                        .trim_end_matches(".rs")
+                });
+            format!("patches {model} alone; plan #{plan} shares it")
+        }
         Some(MayClose::Abandoned { quiet_days }) => format!(
             "{}, conflicts with {}, no votes",
             quiet(*quiet_days),
@@ -700,9 +719,9 @@ fn may_close(out: &mut String, report: &Report) {
         out,
         "<section id=\"may-close\" class=\"tab\">\n<h2>Pull requests that may close: \
          <span class=\"shown\">{}</span></h2>\n<p class=\"intro\">Open pull requests that look \
-         done, duplicated or left, each under the strongest reason that holds. A fix is never \
-         listed for being quiet or unrequested. This says where to look first; a person \
-         decides.</p>",
+         done, duplicated, in a plan's way or left, each under the strongest reason that holds. \
+         A fix is never listed for being quiet, unrequested or in a plan's way. This says where \
+         to look first; a person decides.</p>",
         all.len()
     );
     for (name, heading, meaning) in CLOSING {
@@ -751,6 +770,74 @@ fn may_close(out: &mut String, report: &Report) {
             let _ = writeln!(out, "<li class=\"empty\">None.</li>");
         }
         let _ = writeln!(out, "</ul>\n</section>");
+    }
+    plans(out, report);
+    let _ = writeln!(out, "</section>");
+}
+
+/// The target's plans, each with the open pull requests it bears on.
+fn plans(out: &mut String, report: &Report) {
+    if report.plans.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "<section id=\"project-plans\" class=\"part\">\n<h3>Plans</h3>\n<p class=\"note\">Issues \
+         and pull requests that set out a larger change, from the target's config, and the open \
+         work they bear on.</p>"
+    );
+    let repo = &report.repository;
+    for plan in &report.plans {
+        let (kind, means) = match plan.kind {
+            PlanKind::Shared => (
+                "one shared piece",
+                "In its way: pull requests that patch one model's copy instead.",
+            ),
+            PlanKind::Revamp => (
+                "a redesign",
+                "Fixes in its scope, still wanted until it lands; none may close for it.",
+            ),
+            PlanKind::Alternatives => (
+                "alternatives",
+                "Each implements it; pick one to review, rather than closing any for it.",
+            ),
+        };
+        let _ = writeln!(
+            out,
+            "<div class=\"project-plan\">\n<h4><a href=\"https://github.com/{repo}/issues/{0}\">#{0}</a> \
+             {1} <small>{kind}, {2}</small></h4>\n<p class=\"note\">{means}</p>",
+            plan.number,
+            esc(&plan.name),
+            tally(report, &plan.changes)
+        );
+        if let Some(said) = &plan.said {
+            let _ = writeln!(out, "<blockquote>{}</blockquote>", esc(said));
+        }
+        let _ = writeln!(out, "<ul class=\"close-list\">");
+        for change in plan.changes.iter().filter_map(|n| report.change(*n)) {
+            let text = headline(
+                "pr",
+                change.number,
+                &change.title,
+                change.rungs.as_ref(),
+                change.unwritten,
+            );
+            let _ = writeln!(
+                out,
+                "<li{}><a class=\"title\" href=\"#pr-{}\">#{} {}</a>\
+                 <small>{} lane, place {}</small></li>",
+                change_topics(report, &[change.number]),
+                change.number,
+                change.number,
+                text,
+                change.lane.name(),
+                change.rank,
+            );
+        }
+        if plan.changes.is_empty() {
+            let _ = writeln!(out, "<li class=\"empty\">None.</li>");
+        }
+        let _ = writeln!(out, "</ul>\n</div>");
     }
     let _ = writeln!(out, "</section>");
 }
@@ -3869,8 +3956,9 @@ fn help(out: &mut String, report: &Report) {
          wanted first. <i>may close</i> marks one that may close without a change; a person \
          still decides.</li>\n\
          <li data-tabs=\"may-close\"><b>May close.</b> Pull requests that look done, \
-         duplicated, abandoned, or unrequested and left, under the strongest reason. A fix is \
-         never listed for being quiet; a person decides.</li>\n\
+         duplicated, in a plan's way, abandoned, or unrequested and left, under the strongest \
+         reason. A fix is never listed for being quiet or in a plan's way; a person decides. \
+         Below them, each plan with the work it bears on.</li>\n\
          <li data-tabs=\"checks\"><b>Checks.</b> Things a contribution usually shouldn't do, \
          each with its evidence: a question for the author, or a reason to close.</li>\n\
          <li data-tabs=\"graph\"><b>Graph.</b> Solid arrows run from a base to what is stacked \
@@ -4173,6 +4261,8 @@ a.term { color: inherit; text-decoration: underline dotted var(--faint); text-un
 .close-list li .tag { margin-left: 6px; }
 .close-list small { display: block; color: var(--muted); font-size: 12.5px; }
 .close-list .empty { color: var(--muted); }
+.project-plan h4 small { color: var(--muted); font-weight: 400; }
+.project-plan blockquote { margin: 6px 0 8px; padding: 2px 0 2px 12px; border-left: 3px solid var(--line); color: var(--muted); }
 p.more { margin: 4px 0 8px; font-size: 12.5px; }
 .side { padding-top: 4px; }
 .box { margin: 14px 0; padding: 4px 16px 6px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }

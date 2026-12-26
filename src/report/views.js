@@ -204,7 +204,8 @@
       const where = link && link.closest('nav') ? document.getElementById(link.hash.slice(1)) : c.closest('section');
       let n;
       if (where.id === 'review') n = t ? t.changes : NUMBERS.length;
-      else n = [...where.querySelectorAll('[data-topics]')].filter((el) => !el.hidden).reduce((sum, el) => sum + weight(el), 0);
+      // A plan's list repeats pull requests counted above it.
+      else n = [...where.querySelectorAll('[data-topics]')].filter((el) => !el.hidden && !el.closest('.project-plan')).reduce((sum, el) => sum + weight(el), 0);
       c.textContent = state.topic && !c.closest('nav') ? n + ' of ' + c.dataset.total : String(n);
     }
     for (const f of afterFilter) f();

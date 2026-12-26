@@ -840,6 +840,7 @@ fn build_report(
         ladders: &ladders,
     });
     report.about = config.repository.about.clone();
+    report.apply_plans(&config.plans, &items);
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
