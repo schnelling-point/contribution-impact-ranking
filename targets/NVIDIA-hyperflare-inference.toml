@@ -919,6 +919,12 @@ min_tokens = 40
 # --locked and names its manifest, and they share one target directory as
 # CI does. Helios's chat-template tests skip without
 # FLARE_TEST_TEMPLATE_DIR; GPU tests skip without FLARE_RUN_CUDA_TESTS.
+#
+# Selene's and selene-manager's tests aren't run: their disk tier opens an
+# io_uring, which the sandbox's container denies (Operation not permitted
+# with every capability dropped), so main itself failed test-selene on the
+# first run (2026-12-28) and, as steps stop at the first failure, nothing
+# after it ran. The project's CI runs them on a plain runner.
 [fork]
 keep = ["/flare-cli/target"]
 
@@ -942,18 +948,6 @@ quote_from = "^(error|failures:)"
 [[fork.steps]]
 name = "test-eos"
 run = ["cargo", "test", "--locked", "--release", "--manifest-path", "eos/Cargo.toml", "--target-dir", "flare-cli/target"]
-minutes = 30
-quote_from = "^(error|failures:)"
-
-[[fork.steps]]
-name = "test-selene"
-run = ["cargo", "test", "--locked", "--release", "--manifest-path", "selene/Cargo.toml", "--features", "test-support", "--target-dir", "flare-cli/target"]
-minutes = 30
-quote_from = "^(error|failures:)"
-
-[[fork.steps]]
-name = "test-selene-manager"
-run = ["cargo", "test", "--locked", "--release", "--manifest-path", "selene-manager/Cargo.toml", "--features", "test-support", "--target-dir", "flare-cli/target"]
 minutes = 30
 quote_from = "^(error|failures:)"
 
