@@ -3,9 +3,10 @@
 What is planned, roughly in order. What the tool does now is in
 [design.md](design.md).
 
-The project covers Hugging Face's Rust repositories: Candle first, then
-the others, each with a daily report on the site to show what the tool
-does. In order: Candle's report made more exact; tokenizers and
+The project covers Rust repositories for machine learning with large
+review backlogs: Hugging Face's, Candle first, then the others, and
+NVIDIA's Hyperflare, each with a daily report on the site to show what
+the tool does. In order: Candle's report made more exact; tokenizers and
 text-embeddings-inference as targets, then safetensors, xet-core and
 hf-hub; forks built from the report's merge plans; benchmark evidence;
 calibrating risk against the bugs that merged changes turn out to have;
@@ -42,6 +43,22 @@ from December 2026.
    two above show the schema holds.
 
 text-generation-inference is archived and isn't planned.
+
+## Hyperflare
+
+[NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference)
+is a local inference server for Blackwell workstations such as DGX Spark,
+written mostly in Rust, with Python for preparing models. Added as a
+target on 2026-12-27, when it had 235 open pull requests, 96 open issues
+and one person merging, two months after its first commit. It is the
+first target outside Hugging Face and the first without a Cargo
+workspace: its crates depend on each other by path, each with its own
+lockfile, which the code graph reads as it does a workspace. Its labels
+are thorough (area, model, triage and priority labels on most items), so
+its topics start from labels where Candle's read titles. Its models live
+in another repository, so its end points are the per-model code it does
+have (tool-call parsers and image layouts) and the modules Ignition
+exposes to the runtime.
 
 ## Forks
 
