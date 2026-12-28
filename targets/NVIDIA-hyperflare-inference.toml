@@ -1,0 +1,982 @@
+# Target config for NVIDIA/hyperflare-inference (Hyperflare; Flare in
+# code and docs). Validate it with:
+#
+#   cargo run -- check-config targets/NVIDIA-hyperflare-inference.toml \
+#       --repo ../hyperflare-inference --rev upstream/main
+#
+# targets/huggingface-candle.toml documents the schema; this file explains
+# only the choices that are Hyperflare's own.
+#
+# Hyperflare is a local inference server for NVIDIA SM103/SM120/SM121 GPUs
+# (DGX Spark, RTX PRO 6000, RTX 50 series). Python prepares, Rust serves:
+# ignition/ (Python) loads a checkpoint, tunes and compiles its kernels
+# and captures CUDA graphs into a runtime core; helios/ (Rust) replays the
+# core with no Python, behind an OpenAI-, Anthropic- and Ollama-shaped
+# HTTP API. selene/ and selene-manager/ hold the prefix cache's host and
+# disk tiers, eos/ the OS primitives, flare/ and flare-cli/ the `flare`
+# application and command line (with Orbit, the multi-host controller),
+# flare-code/ a coding agent client, flare-winui/ a Windows desktop
+# client, and heliopause/ the PyO3 bridge Ignition uses. Model recipes
+# live in another repository (local-inference-lab/hyperflare-recipes), so
+# the repository has no models directory; the per-model code it does have
+# is the tool-call output parsers and the image layouts.
+#
+# There is no Cargo workspace: each crate has its own Cargo.lock, and the
+# crates depend on each other by path, which the code graph reads.
+
+[repository]
+owner = "NVIDIA"
+name = "hyperflare-inference"
+branch = "main"
+about = "Hyperflare, NVIDIA's local inference server for Blackwell workstations such as DGX Spark."
+
+# End points: the units reach and blast radius are counted in. The
+# repository's per-model code, and the modules Ignition exposes to Helios.
+
+# Tool-call output formats, one per model family: ChatML, DeepSeek's DSML,
+# Gemma's calls, MiniMax's XML, TML and XTML, tagged and delimited JSON.
+# pipeline.rs drives them all, recipient.rs and tagged.rs are shared
+# framing, and tagged/ holds proofs.
+[endpoints.parsers]
+paths = ["helios/src/output/*"]
+exclude = [
+  "helios/src/output/pipeline.rs",
+  "helios/src/output/recipient.rs",
+  "helios/src/output/tagged.rs",
+  "helios/src/output/tagged",
+]
+
+# Image patch layouts, one per vision model family (DeepSeek, GLM, MiMo,
+# MoonViT, Qwen, RADIO, Step) and a few generic ones.
+[endpoints.layouts]
+paths = ["helios/src/frontend/images/layouts/*"]
+exclude = ["helios/src/frontend/images/layouts/mod.rs"]
+
+# The Helios-ABI runtime interface modules of Ignition: the 15 that
+# tests/preparation/test_core_boundary.py allows and no others.
+[endpoints.components]
+paths = ["ignition/components/*"]
+exclude = ["ignition/components/__init__.py"]
+
+# Types. Hyperflare's titles mostly follow conventional commits with the
+# crate as scope ("fix(helios): ..."), and its labels are thorough
+# (area:*, model:*, triage:*, priority:*). Types read paths and titles;
+# topics below read the labels too.
+
+# The HTTP and gRPC API: routes, protocol encoding, request clamps,
+# sessions and continuations, and the API docs.
+[[types.api]]
+match = "any"
+paths = ["helios/src/server/**", "helios/src/server.rs", "helios/proto/**", "docs/api.md", "docs/clients/**"]
+
+# What turns a request into tokens and tokens into a response: chat
+# templates and the Jinja engine, image decoding and layouts, grammars
+# for constrained output, and the tool-call parsers.
+[[types.frontend]]
+match = "any"
+paths = [
+  "helios/src/frontend/**",
+  "helios/src/grammar/**",
+  "helios/src/grammar.rs",
+  "helios/src/grammar_delivery.rs",
+  "helios/src/output/**",
+  "helios/src/output.rs",
+  "tests/frontend/**",
+]
+
+# Scheduling: graph selection, packing, fairness, speculative widths, and
+# the simulator the policy is studied with.
+[[types.scheduling]]
+match = "any"
+paths = [
+  "helios/src/scheduler/**",
+  "helios/src/scheduler.rs",
+  "helios/src/model/admission.rs",
+  "helios/src/model/packing.rs",
+  "scripts/scheduling_sim/**",
+  "scripts/kv_cache_sim/**",
+]
+
+# The prefix cache and its tiers: GPU pages, host RAM and disk through
+# Selene and its manager, offload transfers, and the Engram row cache.
+[[types.caching]]
+match = "any"
+paths = [
+  "helios/src/cache/**",
+  "helios/src/cache.rs",
+  "helios/src/offload/**",
+  "helios/src/engram/**",
+  "helios/src/engram.rs",
+  "selene/**",
+  "selene-manager/**",
+]
+
+# Executing a core: ranks and workers, replay, the runtime core format and
+# its loading, async transfers, the CUDA driver surface, and the OS
+# primitives under them.
+[[types.execution]]
+match = "any"
+paths = [
+  "helios/src/execution/**",
+  "helios/src/execution.rs",
+  "helios/src/replay/**",
+  "helios/src/replay.rs",
+  "helios/src/runtime_core/**",
+  "helios/src/core/**",
+  "helios/src/async_transfer/**",
+  "helios/src/cuda.rs",
+  "helios/src/nvml.rs",
+  "helios/src/os.rs",
+  "helios/src/queued_copy.rs",
+  "eos/**",
+]
+
+# Ranks on several GPUs or hosts: RoCE collectives and the native proxy,
+# fabric checks, Orbit's controller and agents, and multi-host
+# preparation.
+[[types.multi-host]]
+match = "any"
+paths = [
+  "helios/src/execution/roce*",
+  "helios/src/execution/rendezvous.rs",
+  "heliopause/src/roce.rs",
+  "ignition/components/roce/**",
+  "ignition/preparation/collectives.py",
+  "ignition/preparation/host_ranks.py",
+  "ignition/preparation/rank_group.py",
+  "ignition/preparation/peer_storage.py",
+  "flare-cli/src/orbit/**",
+  "flare-cli/src/fabric*.rs",
+  "flare-cli/src/cluster.rs",
+  "scripts/setup_cx7_hairpin_ring.sh",
+  "scripts/benchmark_roce.py",
+]
+
+# Preparing a core: Ignition and the Heliopause bridge.
+[[types.preparation]]
+match = "any"
+paths = ["ignition/**", "heliopause/**"]
+
+# GPU kernels in this repository (most live in the recipes): the KV codec,
+# the upload PTX, Triton patches, cubin handling, and Selene's native code.
+[[types.kernel]]
+match = "any"
+paths = [
+  "**/*.cu",
+  "**/*.ptx",
+  "ignition/runtime_patches/static_triton.py",
+  "ignition/runtime_patches/triton.py",
+  "ignition/preparation/cubin.py",
+  "ignition/preparation/triton.py",
+  "ignition/preparation/kv_codec*",
+  "selene/native/**",
+]
+
+# The flare application and command line.
+[[types.cli]]
+match = "any"
+paths = ["flare/**", "flare-cli/**"]
+
+[[types.flare-code]]
+match = "any"
+paths = ["flare-code/**"]
+
+# Windows: the desktop client, WDDM, the Windows OS primitives and the
+# PowerShell scripts.
+[[types.windows]]
+match = "any"
+paths = [
+  "flare-winui/**",
+  "**/*.ps1",
+  "eos/src/windows.rs",
+  "heliopause/src/processes_windows.rs",
+  "helios/src/runtime_core/wddm.rs",
+  "docs/windows.md",
+]
+
+# A title that claims a speedup: the perf prefix, or the words. Bodies
+# aren't read, as in Candle; what a body says about speed is shown under
+# claims.
+[[types.perf]]
+title = '(?i)^\W*perf\b|(?i:optimi[sz]|faster|speed-?up|throughput|latency|tok/s|\bitl\b|\bttft\b|regression)|\d(\.\d+)?x\b|\d[\w/]*\s*->\s*~?\d'
+
+# Tests, proofs, fixtures, qualification scripts and TLA+ models, with
+# the CI that runs them.
+[[types.tests]]
+match = "all"
+paths = [
+  ".github/**",
+  "tests/**",
+  "**/tests/**",
+  "**/*_tests.rs",
+  "**/tests.rs",
+  "**/kani_proofs.rs",
+  "**/test_support.rs",
+  "**/testing.rs",
+  "verification/**",
+  "scripts/test_*.py",
+  "scripts/repro_*.py",
+  "scripts/qualify_*.py",
+]
+
+# CI, the build, packaging and dependencies: a change of nothing but
+# these files.
+[[types.infra]]
+match = "all"
+paths = [
+  ".github/**",
+  "**/Cargo.toml",
+  "**/Cargo.lock",
+  "**/*.lock",
+  "pyproject.toml",
+  ".python-version",
+  ".cargo/**",
+  ".dockerignore",
+  ".gitattributes",
+  ".gitignore",
+  "Dockerfile",
+  "packaging/**",
+  "scripts/set_release_version.py",
+  "scripts/build_*",
+  "scripts/setup_preparation.py",
+  "scripts/setup_windows.ps1",
+  "scripts/dev_windows.ps1",
+  "THIRD_PARTY_NOTICES.md",
+  "NOTICE",
+]
+
+# A change to the build or release pipeline itself, whatever else it
+# touches: a release workflow with its tests and docs, or a Debian image
+# with the docs that explain it.
+[[types.infra]]
+match = "any"
+paths = [
+  ".github/workflows/**",
+  "packaging/**",
+  "Dockerfile",
+  ".cargo/**",
+  "scripts/build_*",
+  "scripts/set_release_version.py",
+]
+
+# A dependency bump or pin change, with whatever code changes it needs.
+[[types.infra]]
+match = "any"
+paths = ["**/Cargo.toml", "**/Cargo.lock", "pyproject.toml"]
+title = '(?i)^\W*(bump|pin|upgrade|update)\b|\(deps\)|\bbump\b'
+
+# Documentation, and the rules agents work by (AGENTS.md, the skills, the
+# design review and its commit hook).
+[[types.docs]]
+match = "all"
+paths = ["docs/**", "docs/TODO.txt", "**/*.md", ".agents/**", ".githooks/**"]
+
+# Fixes. Titles are conventional commits: "fix(scope): ...", or a verb
+# such as harden, bound, fence, guard, enforce, constrain, reclaim,
+# restore after the scope. Symptoms name the rest: stalls, hangs, Xid
+# errors, device errors, double frees, stale rows, wrong logits.
+[fixes]
+title = '(?i)^\W*(bug|hot)?fix(es|ed|ing)?\b|^\W*([\w./,() -]*:\s*)?(fix(es|ed|ing)?|harden\w*|bound|fence|guard|enforce|constrain|reject|validate|honou?r|restore|reclaim|unlock|preserve|prevent|avoid|abort|distinguish|re-?enable)\b|\binstead of\b|\b(nans?|panic(s|king)?|crash(es|ing)?|hang(s|ing)?|stall(s|ing|ed)?|deadlock\w*|time(s|d)?.?outs?|xid \d+|device error|double free|leak\w*|regression|wrong|incorrect(ly)?|corrupt\w*|stale|broken|fails? (to|on|at|when|with)\b|cannot\b|can.t\b|silently|mismatch\w*|out.of.bounds|overflow\w*|underflow|starv\w*|collision|double.count\w*|off.by.one|unsound|use.after.free)\b'
+# Features and speedups whose titles mention a problem they avoid.
+title_not = '(?i)^\W*(feat|perf|docs?|test|chore|build|refactor)\b|^\W*add(s|ed|ing)?\b|\badds? [^,;]{0,40}\bsupport\b'
+outside = [
+  "tests",
+  "**/tests",
+  "**/*_tests.rs",
+  "**/tests.rs",
+  "verification",
+  "docs",
+  "**/*.md",
+  ".github",
+  "scripts",
+]
+# Most fixes repair a server that stalls, hangs or exits, so a fix no rule
+# places is breakage.
+default = "breaks"
+
+# Wrong output without an error: corrupt or stale KV rows, wrong logits,
+# tool calls parsed wrong, literal text escaped, shadowed tensors, draws
+# shared between prompts, a value clamped with no signal.
+[fixes.severity.wrong-results]
+title = '(?i)\b(wrong|incorrect(ly)?|corrupt\w*|stale|nans?|garbage|silently|mismatch\w*|parity|logits|drift|truncat\w*|lost|los(e|es|ing)|drop(s|ped)?|miss(es|ed|ing)?|ignor\w*|honou?r\w*|literal|escap\w*|shadowed|collision|clamp\w*|random draws|rounding|off.by.one|order(ing)?|double.count\w*|zeros)\b'
+body = '(?i)\b(wrong|incorrect|corrupt\w*|stale|bogus)( \w+){0,2} (results?|values?|outputs?|tokens?|logits|bytes|rows?|answers?|text|state|pages?|counts?)\b|\b(silently|garbage|nans?|discrepanc\w*|parity|mismatch\w*)\b'
+
+# A server that crashes, hangs, stalls, exits or fails to start, load or
+# export; GPU faults (Xid, device errors); leaks, double frees, races,
+# retry storms, exhausted sequence spaces.
+[fixes.severity.breaks]
+title = '(?i)\b(crash\w*|hang(s|ing)?|stall\w*|deadlock\w*|time(s|d)?.?outs?|xid \d+|device error|double free|leak\w*|oom|out of memory|abort\w*|exits?|refuses? to start|fails? (to|at|on|when|with)\b|cannot (start|load|build|export|boot|run)|fail(s|ed|ing|ures?)\b|regression|build\w*|compil\w*|link\w*|segfault\w*|panic\w*|unsound|use.after.free|races?|busy.?loop|retry storm|starv\w*|exhaust\w*|overflow\w*|unbounded|illegal|lifecycle|fenc\w*|drain\w*|shutdown|teardown|poison\w*)\b'
+body = '(?i)\b(panic\w*|crash\w*|segfault\w*|deadlock\w*|hangs?|stall\w*|leak\w*|xid \d+|device error \d+|fail(s|ed|ing)? to (build|compile|link|load|run|start|export|boot)|out of memory|abort\w*|sigsegv|sigill|double free|unreachable|exits? the server)\b'
+
+[fixes.severity.error-handling]
+title = '(?i)\b(errors?|reject\w*|validat\w*|diagnos\w*|messages?|enforce\w*|bound(s|ed)?|guard\w*|constrain\w*|check(s|ed)?|\b4\d\d\b|fail.closed|report\w*|surface\w*|warn\w*)\b'
+body = '(?i)\b(return(s|ing)? an? errors?|instead of panick?ing|validat\w*|reject\w*|fail.closed)\b'
+
+[fixes.severity.minor]
+title = '(?i)\b(warnings?|clippy|lints?|typos?|spelling|cosmetic|formatting|rustfmt|banner|wording|naming|comments?|help text)\b'
+
+# Hardware the project runs on, and what descriptions name. "SM120" ends
+# in a digit, so it is matched whole; "RTX 5090" finds "rtx5090".
+[claims]
+hardware = [
+  # The supported GPUs: SM121 (GB10, DGX Spark), SM120 (RTX PRO 6000,
+  # RTX 50 series) and SM103 (GB300, B300).
+  "GB10", "DGX Spark", "Spark", "RTX PRO 6000", "RTX 6000", "RTX 5090",
+  "RTX 5080", "RTX 5070", "RTX 5070 Ti", "RTX 5060", "RTX 5060 Ti",
+  "GB300", "B300", "SM103", "SM120", "SM121", "Blackwell", "GB202",
+  "GB203", "GB205", "GB206",
+  # Out of scope, but named in requests and comparisons.
+  "RTX 4090", "RTX 4080", "RTX 4070", "RTX 4000", "RTX 3090", "AD104",
+  "GB200", "B200", "H100", "H200", "A100", "A10G", "L40S", "Ada",
+  "Ampere", "Hopper", "SM80", "SM86", "SM89", "SM90", "SM100", "SM110",
+  "Thor", "Jetson", "Orin",
+  # Hosts and fabric.
+  "Grace", "ConnectX", "CX-7", "CX7", "EPYC", "Threadripper", "Ryzen",
+  "Xeon", "Core Ultra", "WSL2", "Windows 11",
+]
+
+# Topics. Hyperflare labels well, so most topics start from a label and
+# add a title rule for the unlabeled.
+
+# The serving API: OpenAI chat and completions, Anthropic messages,
+# Responses, Ollama's /api, embeddings, audio, images, video, and the
+# client-visible behavior of each.
+[[topics.api]]
+labels = ["area:api"]
+
+[[topics.api]]
+types = ["api"]
+
+[[topics.api]]
+title = '(?i)/v1/|/api/|\bapi\b|openai|anthropic|ollama|\bmessages\b|responses|chat completions|completions|tool.?choice|logit.?bias|embeddings?|rerank\w*|grpc|websocket|\bhttp\b|\bsse\b|stream(ing|ed)?|llama.swap|codex|claude code|compaction|previous_response_id'
+
+# Tool calling: parsers for each family's call syntax, tool_choice,
+# grammars and strict schemas.
+[[topics."api/tool-calling"]]
+title = '(?i)tool.?call\w*|tool.?choice|tool.?use|function (tools?|call\w*)|\bdsml\b|\btml\b|xtml|chatml|delimited.?args|grammar|\bstrict\b|\blark\b|json schema|structured output|arguments?|parser'
+
+[[topics."api/tool-calling"]]
+paths = ["helios/src/output", "helios/src/output.rs", "helios/src/grammar", "helios/src/grammar.rs", "helios/src/grammar_delivery.rs"]
+
+# Responses, continuations and multi-turn state kept on the server.
+[[topics."api/responses"]]
+title = '(?i)\bresponses\b|previous_response_id|continuations?|compaction|conversation state|multi.?turn'
+
+[[topics."api/responses"]]
+paths = ["helios/src/server/responses.rs", "helios/src/server/continuations.rs", "docs/transactional-continuations.md"]
+
+# Speech, transcription, image generation and video: the non-text APIs.
+[[topics."api/audio-images-video"]]
+title = '(?i)\baudio\b|speech|transcri\w*|translation|\btts\b|\basr\b|voices?|/v1/images|image (generation|edit)s?|diffusion|/v1/videos?|\bvideo\b'
+
+[[topics."api/audio-images-video"]]
+paths = ["helios/src/server/audio.rs", "helios/src/server/images.rs", "helios/src/server/videos.rs", "helios/src/server/diffusion_runtime.rs"]
+
+# Preparing a core with Ignition: loading, tuning, compiling, capturing,
+# exporting, and the Hugging Face checkpoints it starts from.
+[[topics.preparation]]
+labels = ["area:preparation"]
+
+[[topics.preparation]]
+types = ["preparation"]
+
+[[topics.preparation]]
+title = '(?i)ignition|\bexport\w*|prepar\w*|tuning|compil\w*|captur\w*|checkpoint|inductor|dynamo|triton|b12x|recipe|forwards?\b|aot\b|heliopause'
+
+# Quantized checkpoints and online quantization.
+[[topics."preparation/quantization"]]
+title = '(?i)quanti[sz]\w*|nvfp4|mxfp8|\bfp8\b|\bfp4\b|exl3|w4a8|\bint4\b|compressed.tensors|trellis\w*|\bbpw\b|blockscaled|calibrat\w*'
+
+[[topics."preparation/quantization"]]
+paths = ["ignition/preparation/quantization.py"]
+
+# Scheduling: which graphs run with which requests, fairness, prefill
+# chunks, packed prefill, and the policies that decide.
+[[topics.scheduling]]
+labels = ["area:scheduling"]
+
+[[topics.scheduling]]
+types = ["scheduling"]
+
+[[topics.scheduling]]
+title = '(?i)schedul\w*|batch\w*|fairness|admission|prefill|decode\b|packed|\bwaves?\b|rounds?\b|policy|interactive|balanced|\bitl\b|\bttft\b|concurren\w*|starv\w*|priorit\w*|planner|graph selection|coverage'
+
+# Speculative decoding: MTP drafts, DFlash, n-gram, widths and acceptance.
+[[topics."scheduling/speculative-decoding"]]
+title = '(?i)speculat\w*|\bmtp\b|\bdrafts?\b|dflash\w*|n-?gram|verif(y|ication) (rounds?|width)|\bwidth\b|acceptance|solospec|dspark|w1 rounds?'
+
+[[topics."scheduling/speculative-decoding"]]
+paths = ["helios/src/scheduler/speculation.rs", "docs/mtp-design.md"]
+
+# The prefix cache and its tiers: GPU pages, host RAM and disk through
+# Selene, Engram rows, snapshots, eviction and reuse.
+[[topics.caching]]
+labels = ["area:caching", "area:selene", "area:engram"]
+
+[[topics.caching]]
+types = ["caching"]
+
+[[topics.caching]]
+title = '(?i)prefix.?cach\w*|kv.?cach\w*|\bcach\w*|selene|engram|offload\w*|snapshots?|spill\w*|\bdisk\b|host.?ram|\bdram\b|tiers?\b|evict\w*|reten\w*|reuse|hit rate|read.?ahead|restore'
+
+[[topics."caching/selene"]]
+labels = ["area:selene"]
+
+[[topics."caching/selene"]]
+title = '(?i)selene|\bpool\b|manager|disk.?store|slab'
+
+[[topics."caching/selene"]]
+paths = ["selene", "selene-manager", "flare-cli/src/selene"]
+
+[[topics."caching/engram"]]
+labels = ["area:engram"]
+
+[[topics."caching/engram"]]
+title = '(?i)engram|row cache|embedding rows?|re-?read'
+
+[[topics."caching/engram"]]
+paths = ["helios/src/engram", "helios/src/engram.rs"]
+
+# Lossless KV compression and its codecs.
+[[topics."caching/kv-compression"]]
+title = '(?i)lossless|codec|gkv1|compress\w*|predictor'
+
+[[topics."caching/kv-compression"]]
+paths = ["selene/src/codec_copy.rs", "ignition/preparation/kv_codec.py", "ignition/preparation/kv_codec_gpu.cu"]
+
+# Memory: VRAM and DRAM budgets, scratch, arenas, capacities, huge pages,
+# reservations and address spaces.
+[[topics.memory]]
+labels = ["area:memory"]
+
+[[topics.memory]]
+title = '(?i)\bmemory\b|\bvram\b|\bdram\b|budget|scratch|arena|allocat\w*|huge.?pages?|\bthp\b|\bvmm\b|va.?guard|mapped.?host|headroom|\boom\b|out of memory|footprint|address space|over-?reserv\w*'
+
+[[topics.memory]]
+paths = [
+  "helios/src/runtime_core/memory",
+  "helios/src/runtime_core/memory.rs",
+  "helios/src/runtime_core/device_memory.rs",
+  "helios/src/runtime_core/cache_memory.rs",
+  "helios/src/runtime_core/address_space.rs",
+  "helios/src/runtime_core/va_guard.rs",
+  "ignition/preparation/scratch.py",
+  "ignition/preparation/host_memory.py",
+  "ignition/preparation/memory_inventory.py",
+]
+
+# Kernels and numerical execution.
+[[topics.kernels]]
+labels = ["area:kernels"]
+
+[[topics.kernels]]
+types = ["kernel"]
+
+[[topics.kernels]]
+title = '(?i)kernels?|cuda c|\bptx\b|\bcute\b|cutlass|triton|\bgemm\b|attention|flashinfer|b12x|sm_?\d{2,3}\b|cooperative|green context|split.?kv|fused|\bsms\b|dsmem|\bpdl\b|cubin|sass'
+
+# Several GPUs or hosts: tensor parallelism, RoCE and RDMA, fabric checks,
+# Orbit, PCIe and NVLink transports, disaggregated serving.
+[[topics.multi-host]]
+labels = ["area:rocenante", "area:orbit"]
+
+[[topics.multi-host]]
+types = ["multi-host"]
+
+[[topics.multi-host]]
+title = '(?i)\broce\w*|\brdma\b|ibverbs|connectx|cx-?7|multi.?host|multi.?node|two.?node|two.?host|\btp\s?\d|\btp>\s?\d|\btp\b|tensor.?parallel|\branks?\b|collectives?|orbit|fabric|cluster|\bpeers?\b|nvlink|\bp2p\b|pcie|disaggregated|hairpin|rails?\b|\bgid\b|\bhca\b'
+
+[[topics."multi-host/orbit"]]
+labels = ["area:orbit"]
+
+[[topics."multi-host/orbit"]]
+title = '(?i)orbit|host agents?|\bmdns\b|controller'
+
+[[topics."multi-host/orbit"]]
+paths = ["flare-cli/src/orbit", "docs/orbit.md"]
+
+# Hardware: the GPUs, platforms and drivers, by title and by what a diff
+# is specific to.
+[[topics.hardware]]
+machines = ["roce"]
+
+[[topics.hardware]]
+title = '(?i)\b(gb10|dgx spark|spark|gb20\d|gb300|b200|b300|rtx\s?(pro\s?)?\d{4}|rtx pro|blackwell|\bada\b|ampere|hopper|thor|jetson|orin|sm_?\d{2,3}|a100|h100|ad10\d|wddm|drivers?|nvidia-smi|\bnvml\b|xid \d+|pcie|relaxed.ordering|platforms?|green context|cuda \d+|wsl2?|aarch64|arm64|x86_64|kernel pages?|page size|64 kib)\b'
+
+# GB10, the DGX Spark chip (SM121): the machine most reports come from.
+[[topics."hardware/gb10-spark"]]
+title = '(?i)gb10|dgx spark|\bspark\b|sm_?121'
+
+[[topics."hardware/gb10-spark"]]
+paths = ["flare-cli/src/doctor/spark.rs"]
+
+# SM120: RTX PRO 6000 and the RTX 50 series.
+[[topics."hardware/sm120"]]
+title = '(?i)rtx\s?pro\s?6000|rtx\s?50[6-9]0|gb20[2-6]|sm_?120\b|consumer'
+
+# SM103: GB300 and B300.
+[[topics."hardware/sm103"]]
+title = '(?i)sm_?103|gb300|b300'
+
+# Windows: WDDM, the WinUI client, WSL2 and PowerShell.
+[[topics.windows]]
+types = ["windows"]
+
+[[topics.windows]]
+machines = ["windows"]
+
+[[topics.windows]]
+title = '(?i)windows|wddm|winui|wsl2?|powershell|\.ps1|msvc|win32'
+
+# The flare command line and application: commands, flags, config,
+# doctor, inspect, downloads from the Hub, catalogs, trust.
+[[topics.cli]]
+types = ["cli"]
+
+[[topics.cli]]
+title = '(?i)flare (run|doctor|orbit|inspect|plan|pull|cache|selene|update|login|code|serve)|\bcli\b|\bdoctor\b|inspect|commands?|flags?|options?|config(uration)?s?|self.?update|\bhub\b|downloads?|catalog|preflight|trust|identity|settings|preview|recommendations'
+
+# flare code, the coding agent client.
+[[topics."cli/flare-code"]]
+types = ["flare-code"]
+
+[[topics."cli/flare-code"]]
+title = '(?i)flare.?code|coding agent|\btui\b|turns?\b|scout|audit|modify'
+
+# Metrics, dashboards, logs and timings.
+[[topics.observability]]
+title = '(?i)metrics|prometheus|histograms?|dashboards?|timings?|latency report|\blogs?\b|logging|tracing|observ\w*|statistics|\bstats\b|acceptance stats|engine.log|banner|progress'
+
+[[topics.observability]]
+paths = [
+  "helios/src/server/metrics",
+  "helios/src/server/metrics.rs",
+  "helios/src/server/dashboard",
+  "helios/src/server/dashboard.rs",
+  "helios/src/server/observation.rs",
+  "helios/src/server/latency.rs",
+  "flare/src/dashboard.rs",
+  "flare-cli/src/orbit/dashboard.rs",
+]
+
+# Speed and memory, on any path. The project's "performance" label sits
+# on nearly half its open items (154 of 331 on 2026-12-27), so the topic
+# reads the perf type and titles instead and means a claimed speedup.
+[[topics.performance]]
+types = ["perf"]
+
+[[topics.performance]]
+title = '(?i)\b(perf\w*|faster|slow\w*|speed\w*|latency|throughput|tok/s|\bitl\b|\bttft\b|regression|bench\w*|optimi[sz]\w*|overhead|contention|p99|coalesc\w*|parallel|serial|idle|stall\w*|cold|warm\w*)\b|\d(\.\d+)?x\b'
+
+# Panics, leaks, races, lifecycles, bounds and validation.
+[[topics.robustness]]
+title = '(?i)\b(harden\w*|bound(s|ed)?|guard\w*|fenc\w*|lifecycle|races?|leak\w*|double free|overflow\w*|panic\w*|crash\w*|hang(s|ing)?|deadlock\w*|time(s|d)?.?outs?|watchdog|drain\w*|shutdown|teardown|poison\w*|fail.closed|validat\w*|unsound|xid \d+|device error|exhaust\w*|unbounded|checked math)\b'
+
+# The models served: each family by its label and name. Recipes live in
+# hyperflare-recipes; here these are frontends, parsers, layouts and the
+# reports that name a model.
+[[topics.models]]
+labels = [
+  "model:deepseek-v4", "model:deepseek-v4.1", "model:glm-5.3",
+  "model:qwen3.8-27b", "model:qwen3.8-flash-next", "model:muse-glimmer",
+  "model:nemotron-3.5-bolt", "model:inkling-small", "model:kimi-k3.1",
+  "model:mimo-v2.6", "model:gemma4",
+]
+
+[[topics.models]]
+title = '(?i)deepseek|\bds\s?4\.?1?\b|\bglm\b|qwen|kimi|gemma|nemotron|inkling|mimo|muse|glimmer|minimax|step\s?5|pixtral|moonvit|radio|bison|fun-asr|thinkingcap|\bmodels?\b'
+
+[[topics."models/deepseek"]]
+labels = ["model:deepseek-v4", "model:deepseek-v4.1"]
+
+[[topics."models/deepseek"]]
+title = '(?i)deepseek|\bds\s?4\.?1?\b|\bdsml\b|\bdsa\b|\bmla\b'
+
+[[topics."models/deepseek"]]
+paths = ["helios/src/output/dsml.rs", "helios/src/frontend/deepseek.rs", "helios/src/frontend/images/layouts/deepseek.rs"]
+
+[[topics."models/glm"]]
+labels = ["model:glm-5.3"]
+
+[[topics."models/glm"]]
+title = '(?i)\bglm\b'
+
+[[topics."models/glm"]]
+paths = ["helios/src/frontend/images/layouts/glm.rs"]
+
+[[topics."models/qwen"]]
+labels = ["model:qwen3.8-27b", "model:qwen3.8-flash-next"]
+
+[[topics."models/qwen"]]
+title = '(?i)qwen'
+
+[[topics."models/qwen"]]
+paths = ["helios/src/frontend/images/layouts/qwen.rs"]
+
+[[topics."models/kimi"]]
+labels = ["model:kimi-k3.1"]
+
+[[topics."models/kimi"]]
+title = '(?i)kimi|moonvit'
+
+[[topics."models/kimi"]]
+paths = ["helios/src/frontend/images/layouts/moonvit.rs"]
+
+[[topics."models/gemma"]]
+labels = ["model:gemma4"]
+
+[[topics."models/gemma"]]
+title = '(?i)gemma|bison'
+
+[[topics."models/gemma"]]
+paths = ["helios/src/output/gemma_call.rs"]
+
+[[topics."models/nemotron"]]
+labels = ["model:nemotron-3.5-bolt"]
+
+[[topics."models/nemotron"]]
+title = '(?i)nemotron|\bbolt\b'
+
+[[topics."models/inkling"]]
+labels = ["model:inkling-small"]
+
+[[topics."models/inkling"]]
+title = '(?i)inkling'
+
+[[topics."models/mimo"]]
+labels = ["model:mimo-v2.6"]
+
+[[topics."models/mimo"]]
+title = '(?i)\bmimo\b'
+
+[[topics."models/mimo"]]
+paths = ["helios/src/frontend/images/layouts/mimo.rs"]
+
+[[topics."models/muse"]]
+labels = ["model:muse-glimmer"]
+
+[[topics."models/muse"]]
+title = '(?i)\bmuse\b|glimmer'
+
+# Packages, images, releases, installers and signing.
+[[topics.packaging]]
+labels = ["area:packaging"]
+
+[[topics.packaging]]
+title = '(?i)packag\w*|debian|\.deb\b|docker\w*|containers?|releases?|install\w*|archives?|signing|publish\w*|versions?|distribution|prestaged'
+
+[[topics.packaging]]
+paths = ["packaging", "Dockerfile", "scripts/build_deb.sh", "scripts/set_release_version.py", "docs/packaging-and-release.md", "docs/signing.md"]
+
+# Waiting on a maintainer's decision about scope, architecture or a
+# contract, which the project marks as triage:design-review.
+[[topics.needs-decision]]
+labels = ["triage:design-review"]
+
+[[topics.needs-decision]]
+title = '(?i)design review|proposal|\brfc\b|\bcontract\b|\babi\b|principles?|\bscope\b|approval|would .* be welcome|plans? for'
+
+# Proofs, TLA+ models, mutation tests, qualification and fixtures.
+[[topics.verification]]
+types = ["tests"]
+
+[[topics.verification]]
+title = '(?i)\bkani\b|tla\+?|formal|proofs?|mutation|verif(y|ied|ication)\b|qualif\w*|fixtures?|re-?enable .*tests|replay tests|test (suite|coverage)'
+
+[[topics.verification]]
+paths = ["verification", "docs/verification.md", "**/kani_proofs.rs"]
+
+# Documentation and the rules agents work by.
+[[topics.docs]]
+types = ["docs"]
+
+[[topics.docs]]
+title = '(?i)\b(docs?|documentation|readme|typos?|guide|quickstart|todo)\b'
+
+[[topics."docs/working-rules"]]
+title = '(?i)agents\.md|design.review|attestation|\bprose\b|skills?\b|commit.msg|trailers?|hooks?\b|sign.?off|\bdco\b'
+
+[[topics."docs/working-rules"]]
+paths = ["AGENTS.md", ".agents", ".githooks", "docs/design-review.md", "CONTRIBUTING.md"]
+
+# CI, the build and packaging, by the files a change touches. Manifests
+# and lockfiles aren't read: a feature that adds a dependency touches
+# them, and a bump is dependencies. "Compile" in a title means compiling
+# a model's forwards, which is preparation, so it isn't read either.
+[[topics.build-and-ci]]
+paths = [
+  ".github",
+  ".cargo",
+  "Dockerfile",
+  "packaging",
+  "scripts/build_*",
+  "scripts/set_release_version.py",
+  "scripts/setup_preparation.py",
+]
+
+[[topics.build-and-ci]]
+title = '(?i)\bci\b|workflows?|github actions|\bbuilds?\b|building|sccache|toolchain|\bmsrv\b|rust 1\.\d+|\bcargo\b|lockfiles?|linking|\bclippy\b|rustfmt|pytest|\bvenv\b|\buv\b'
+
+# Dependencies: bumps, pins, and fixes that landed in a dependency and
+# wait for a pin update (triage:integration).
+[[topics.dependencies]]
+labels = ["triage:integration"]
+
+[[topics.dependencies]]
+title = '(?i)^\W*(bump|pin|upgrade)\b|\(deps\)|\bdeps\b|dependenc(y|ies)|\bpins?\b|\.lock\b|flashinfer|cutlass|deepseek-recipe|tokenizers|pyo3|torch\b'
+
+[[topics.code-structure]]
+title = '(?i)\b(refactor(s|ed|ing)?|extract(s|ed)?|reorgani[sz]\w*|restructur\w*|unif(y|ied|ies)|simplif(y|ies)|mov(e|es|ed|ing)|renam(e|es|ed|ing)|clean.?up|dedup\w*|consolidat\w*|single source|ownership)\b'
+title_not = '(?i)\(deps\)|^\W*bump\b'
+
+# Discussion without a defect or a request.
+[[topics.community]]
+labels = ["community"]
+
+# Plans: proposals and PR stacks that set out a larger change, each
+# marked triage:design-review, and the open work in their way. Every one
+# here has an implementation open, so each is a set of alternatives to
+# pick from.
+[[plans]]
+number = 1527
+name = "CoreOverlay runtime buffer overlays, and the Kimi K3.1 Pro stack on them"
+kind = "alternatives"
+topics = ["preparation", "models/kimi"]
+title = '(?i)overlays?|rooftop'
+
+[[plans]]
+number = 599
+name = "runtime-loaded low-rank weight and steering overlays"
+kind = "alternatives"
+topics = ["preparation", "api"]
+title = '(?i)steering|low.rank|--overlay|core_parameters'
+
+[[plans]]
+number = 1489
+name = "a stateless ENCODE graph operation for embeddings and reranking"
+kind = "alternatives"
+topics = ["api"]
+title = '(?i)\bencode\b|embeddings?|rerank\w*|cross.encoder'
+
+[[plans]]
+number = 1382
+name = "model-agnostic audio transcriptions and translations"
+kind = "alternatives"
+topics = ["api/audio-images-video"]
+title = '(?i)transcri\w*|translations?|\basr\b|speech.to.text'
+
+[[plans]]
+number = 398
+name = "Kimi K3.1 Pro at TP16/DCP8, as a stack"
+kind = "alternatives"
+topics = ["models/kimi", "multi-host"]
+title = '(?i)kimi|dcp\d|tp16|dspark'
+
+# Machines: what a change's code is specific to, by cfg predicates outside
+# `not(...)` and by paths. The bare `windows` and `unix` cfgs the crates
+# use most aren't predicates the tool reads, so Windows and Linux lean on
+# paths and on target_os.
+[machines.windows]
+cfg = ['target_os = "windows"', 'target_family = "windows"']
+paths = [
+  "flare-winui",
+  "eos/src/windows.rs",
+  "heliopause/src/processes_windows.rs",
+  "helios/src/runtime_core/wddm.rs",
+  "packaging/install.ps1",
+  "scripts/build_winui.ps1",
+  "scripts/dev_windows.ps1",
+  "scripts/setup_windows.ps1",
+  "docs/windows.md",
+]
+
+[machines.linux]
+cfg = ['target_os = "linux"']
+paths = [
+  "eos/src/unix.rs",
+  "eos/src/ioring.rs",
+  "packaging/debian",
+  "packaging/install.sh",
+  "scripts/build_deb.sh",
+  "scripts/setup_cx7_hairpin_ring.sh",
+]
+
+[machines.aarch64]
+cfg = ['target_arch = "aarch64"']
+
+[machines.x86_64]
+cfg = ['target_arch = "x86_64"']
+
+# RoCE and RDMA: the native proxy and the experimental data channel, both
+# behind features, and the scripts and images for ConnectX fabrics.
+[machines.roce]
+cfg = ['feature = "roce"', 'feature = "rdma"']
+paths = [
+  "helios/src/execution/roce.rs",
+  "helios/src/execution/roce_fabric.rs",
+  "helios/src/execution/roce_proxy",
+  "heliopause/src/roce.rs",
+  "ignition/components/roce",
+  "selene-manager/Dockerfile.rdma",
+  "scripts/setup_cx7_hairpin_ring.sh",
+  "scripts/benchmark_roce.py",
+]
+
+[size]
+lines_per_hour = 400
+one_review = 400
+
+# Tests, proofs and TLA+ models. Hyperflare keeps many tests beside the
+# code as *_tests.rs and tests.rs.
+[size.tests]
+weight = 0.25
+paths = [
+  "tests",
+  "**/tests",
+  "**/*_tests.rs",
+  "**/tests.rs",
+  "**/kani_proofs.rs",
+  "**/test_support.rs",
+  "**/testing.rs",
+  "verification",
+]
+
+[size.examples]
+weight = 0.5
+paths = ["flare-cli/examples", "selene/examples", "scripts"]
+
+[size.docs]
+weight = 0.25
+paths = ["**/*.md", "docs", ".agents"]
+
+# Protobuf output, lockfiles, vendored code and the notices generated
+# from it.
+[size.generated]
+weight = 0
+paths = [
+  "**/*_pb2.py",
+  "**/Cargo.lock",
+  "third_party",
+  "THIRD_PARTY_NOTICES.md",
+  "helios/src/runtime_core/publishers.json",
+]
+
+# Careful files: the prepared contract every core declares and Helios
+# reads, the runtime core's wire format and its protobuf (permanent
+# backward compatibility is a core principle), the shared scheduling
+# policy engine, and the rank worker every graph replays through.
+[risk]
+careful = [
+  "helios/src/model/contract.rs",
+  "helios/src/model/contract",
+  "helios/proto/runtime_core.proto",
+  "helios/src/runtime_core/format.rs",
+  "helios/src/scheduler/policy.rs",
+  "helios/src/execution/worker.rs",
+  "ignition/preparation/core_proto.py",
+]
+wide = 0.1
+small = 50
+low_types = ["infra", "docs", "tests"]
+
+# A performance change needs measurements of its own. Drafts wait, as do
+# changes the project marks duplicate, superseded or waiting on a design
+# decision.
+[lanes]
+unbatched = ["perf"]
+
+[lanes.waiting]
+drafts = true
+labels = ["duplicate", "invalid", "wontfix", "triage:superseded", "triage:design-review"]
+
+# Stacks: descriptions say "Stacked on #1215"; titles say "(on #1215)".
+[stacks]
+phrases = ["stacked on", "stacks on", "depends on", "built on", "builds on", "on top of"]
+
+[rank]
+votes = 2
+conflicts = 1
+replaced = 1
+hours = 1
+fixes_first = "breaks"
+radius = 1
+
+[rank.severity]
+wrong-results = 8
+breaks = 4
+error-handling = 2
+minor = 1
+
+[repeats]
+skip = ["tests", "examples", "docs", "generated"]
+similarity = 0.6
+min_tokens = 40
+
+# The fork: the Rust steps of .github/workflows/rust-cpu.yml on Linux
+# x86_64 (its matrix also builds aarch64 with the roce feature and
+# Windows). The Python suites need a prepared virtualenv and are left to
+# the project's CI. Each crate has its own Cargo.lock, so every step is
+# --locked and names its manifest, and they share one target directory as
+# CI does. Helios's chat-template tests skip without
+# FLARE_TEST_TEMPLATE_DIR; GPU tests skip without FLARE_RUN_CUDA_TESTS.
+[fork]
+keep = ["/flare-cli/target"]
+
+[fork.sandbox]
+image = "rust:1"
+setup = [
+  ["sh", "-c", "apt-get update && apt-get install -y --no-install-recommends build-essential cmake ninja-build nasm pkg-config protobuf-compiler libssl-dev liburing-dev libibverbs-dev python3"],
+]
+network = true
+
+[fork.sandbox.env]
+CARGO_HOME = "/cache/cargo"
+CARGO_INCREMENTAL = "0"
+
+[[fork.steps]]
+name = "build"
+run = ["cargo", "build", "--locked", "--release", "--manifest-path", "flare-cli/Cargo.toml", "--target-dir", "flare-cli/target"]
+minutes = 90
+quote_from = "^(error|failures:)"
+
+[[fork.steps]]
+name = "test-eos"
+run = ["cargo", "test", "--locked", "--release", "--manifest-path", "eos/Cargo.toml", "--target-dir", "flare-cli/target"]
+minutes = 30
+quote_from = "^(error|failures:)"
+
+[[fork.steps]]
+name = "test-selene"
+run = ["cargo", "test", "--locked", "--release", "--manifest-path", "selene/Cargo.toml", "--features", "test-support", "--target-dir", "flare-cli/target"]
+minutes = 30
+quote_from = "^(error|failures:)"
+
+[[fork.steps]]
+name = "test-selene-manager"
+run = ["cargo", "test", "--locked", "--release", "--manifest-path", "selene-manager/Cargo.toml", "--features", "test-support", "--target-dir", "flare-cli/target"]
+minutes = 30
+quote_from = "^(error|failures:)"
+
+[[fork.steps]]
+name = "test-helios"
+run = ["cargo", "test", "--locked", "--release", "--manifest-path", "helios/Cargo.toml", "--features", "runtime-core,server", "--target-dir", "flare-cli/target"]
+minutes = 90
+quote_from = "^(error|failures:)"
+
+[[fork.steps]]
+name = "test-flare"
+run = ["cargo", "test", "--locked", "--release", "--manifest-path", "flare/Cargo.toml", "--target-dir", "flare-cli/target"]
+minutes = 30
+quote_from = "^(error|failures:)"
+
+[[fork.steps]]
+name = "test-winui-bridge"
+run = ["cargo", "test", "--locked", "--release", "--manifest-path", "flare-winui/bridge/Cargo.toml", "--target-dir", "flare-cli/target"]
+minutes = 30
+quote_from = "^(error|failures:)"
+
+[[fork.steps]]
+name = "test-flare-cli"
+run = ["cargo", "test", "--locked", "--release", "--manifest-path", "flare-cli/Cargo.toml", "--target-dir", "flare-cli/target"]
+minutes = 60
+quote_from = "^(error|failures:)"
