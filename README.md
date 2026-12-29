@@ -159,9 +159,9 @@ cargo run -- check-config targets/<owner>-<name>.toml --repo <clone> --rev origi
 
 `.github/workflows/report.yml` runs once a day for every TOML file in
 `targets/`. It updates each target's snapshot (cached between runs), writes
-its report, commits the day's counts to `history/<owner>-<name>.csv`, and
-syncs the target's project board if it has one (using the `PROJECT_TOKEN`
-secret). If the repository variable `PAGES` is `true`, it publishes all the
+its report, commits the day's counts to `history/<owner>-<name>.csv` and
+its review order to `history/<owner>-<name>/<date>.csv`, and syncs the
+target's project board if it has one (using the `PROJECT_TOKEN` secret). If the repository variable `PAGES` is `true`, it publishes all the
 reports to GitHub Pages. For targets with a `[fork.sandbox]`, it also builds
 each lane's merge plan in a sandbox and shows the results on the page. The
 page's lines and gists come from `ladders/<owner>-<name>.jsonl`, written by

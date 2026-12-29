@@ -346,12 +346,16 @@ enum Command {
         /// Open pull requests to consider, instead of a lane's or topic's.
         numbers: Vec<u64>,
     },
-    /// Record the day's backlog counts in a history CSV.
+    /// Record the day's backlog counts in a history CSV, and its review
+    /// order beside it.
     ///
     /// The counts are of open pull requests and issues, each lane and each
     /// check, dated by when the snapshot was last updated (UTC). Builds the
     /// report as `report` does. An existing row for the same day is
-    /// replaced, and the file is created if it doesn't exist.
+    /// replaced, and the file is created if it doesn't exist. The day's
+    /// review order, one row per open pull request with the facts its
+    /// place comes from, goes to `<history without .csv>/<date>.csv`, so
+    /// `history/<slug>.csv` has its orders in `history/<slug>/`.
     Count {
         /// The target's TOML file.
         #[arg(long)]
@@ -1219,11 +1223,24 @@ fn count(
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
     let new = history::merge(&old, &row).with_context(|| format!("in {}", path.display()))?;
+    let order_path = history::order_path(path, &row)?;
+    let order = history::order(&report)?;
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     std::fs::write(path, new).with_context(|| format!("writing {}", path.display()))?;
     println!("{}: {}", path.display(), history::describe(&row));
+    if let Some(dir) = order_path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    std::fs::write(&order_path, &order)
+        .with_context(|| format!("writing {}", order_path.display()))?;
+    println!(
+        "{}: the order of {} ({} KB)",
+        order_path.display(),
+        counted(report.changes.len(), "pull request"),
+        order.len().div_ceil(1024)
+    );
     Ok(ExitCode::SUCCESS)
 }
 

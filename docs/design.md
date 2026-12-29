@@ -931,7 +931,13 @@ clone are kept in the Actions cache rather than committed, since they are
 binary and change daily. Instead, the workflow commits each day's counts
 (open pull requests and issues, each lane and each check) to
 `history/<owner>-<name>.csv`, which keeps the schedule alive and records
-the backlog's history.
+the backlog's history, and each day's review order to
+`history/<owner>-<name>/<date>.csv`: one row per open pull request with
+its lane, place, and the facts the place comes from (tier, votes, review
+hours, conflicts, copies replaced, fix severity, checks, score). The orders
+are what a change to the ranking is scored against: where each pull
+request stood each day, beside what the maintainers then merged or closed
+(see [outcomes](roadmap.md#forks) in the roadmap).
 
 ## Architecture
 
