@@ -163,7 +163,11 @@ its report, commits the day's counts to `history/<owner>-<name>.csv` and
 its review order to `history/<owner>-<name>/<date>.csv`, and syncs the
 target's project board if it has one (using the `PROJECT_TOKEN` secret). If the repository variable `PAGES` is `true`, it publishes all the
 reports to GitHub Pages. For targets with a `[fork.sandbox]`, it also builds
-each lane's merge plan in a sandbox and shows the results on the page. The
+each lane's merge plan in a sandbox and shows the results on the page. For
+targets with a `[fork] repository`, it then publishes that fork's branch:
+the revision with the built sets merged in, one merge commit per pull
+request, remade each day (using the `FORK_TOKEN` secret, a token that can
+push only to the forks). The
 page's lines and gists come from `ladders/<owner>-<name>.jsonl`, written by
 a local `ladders` run and committed; the workflow reads the file and
 generates nothing, and the page marks each title that stands in for a line

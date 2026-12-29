@@ -1027,7 +1027,8 @@ document the schema:
   `fixes_first`, the least severity that puts a fix first, and `radius`;
   `[rank.severity]`: a weight for each severity
 - `[repeats]`: `skip`, `similarity` and `min_tokens`
-- `[fork]`: `keep` and `[[fork.steps]]`; `[fork.sandbox]`: `image`,
+- `[fork]`: `repository` and `branch` (the fork the daily workflow
+  publishes to), `keep` and `[[fork.steps]]`; `[fork.sandbox]`: `image`,
   `pull`, `setup`, `env`, `fetch` and `network`
 - `[[plans]]`: `number`, `name`, `kind` (`shared`, `revamp` or
   `alternatives`), `topics`, `title`, `title_not` and `said` (see

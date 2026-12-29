@@ -754,6 +754,9 @@ min_tokens = 40
 # failure, because cargo may print warnings after them that would push the
 # error out of the last lines.
 [fork]
+# The fork its main is published to: the revision with the built lanes'
+# sets merged in, remade each day.
+repository = "schnelling-point/candle"
 keep = ["/target"]
 
 # With --sandbox, for pull requests whose code isn't trusted, each

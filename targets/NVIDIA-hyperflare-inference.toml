@@ -926,6 +926,7 @@ min_tokens = 40
 # first run (2026-12-28) and, as steps stop at the first failure, nothing
 # after it ran. The project's CI runs them on a plain runner.
 [fork]
+repository = "schnelling-point/hyperflare-inference"
 keep = ["/flare-cli/target"]
 
 [fork.sandbox]
