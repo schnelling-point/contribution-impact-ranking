@@ -610,10 +610,12 @@ jobs:
   # day, so the push replaces what was there. The job runs none of the
   # pull requests' code: it only merges and pushes. Its token, the secret
   # FORK_TOKEN, must be able to push to the forks and nothing else; the
-  # job runs only on main, and the token is used only in the push.
+  # job runs only on main, and the token is used only in the push. It
+  # waits for the page job, which replaces the report artifact it
+  # downloads; the report's revision and plans are the same either way.
   publish:
     name: publish ${{ matrix.target.slug }}
-    needs: [build, report, picks]
+    needs: [build, report, picks, page]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.build.outputs.published != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -694,9 +696,11 @@ jobs:
           path: picks
 
       # The set: what each built lane merged, after its build left out what
-      # broke a step, in lane order. A lane's merged list is empty when its
-      # branch failed on the revision itself, since then nothing can be
-      # blamed on a pull request; such a lane adds nothing.
+      # broke a step, in lane order. Only a lane whose branch was built to
+      # the end and passed every step adds its pull requests: one that
+      # fails a step may fail it on the revision itself, so that nothing
+      # can be blamed on a pull request, and one whose build ran out of
+      # time has a branch that was never run, or fails.
       - name: Choose the set
         id: set
         if: ${{ env.skip != 'true' && steps.report.outcome == 'success' }}
@@ -707,9 +711,10 @@ jobs:
           for lane in $(jq -r '.[]' <<<"$LANES"); do
             file="picks/picks-$SLUG-$lane/$SLUG-$lane.json"
             if [ -f "$file" ]; then
-              failed=$(jq '[.branch.built.run.steps[] | select(.passed | not)] | length' "$file")
-              if [ "$failed" != 0 ]; then
-                echo "The $lane lane's branch fails a step, so none of it is published"
+              passed=$(jq '.branch.built
+                | (.stopped | not) and (.run.steps | length) > 0 and all(.run.steps[]; .passed)' "$file")
+              if [ "$passed" != true ]; then
+                echo "The $lane lane's branch wasn't built to the end and passing, so none of it is published"
                 continue
               fi
               numbers="$numbers $(jq -r '.branch.built.merged | join(" ")' "$file")"
