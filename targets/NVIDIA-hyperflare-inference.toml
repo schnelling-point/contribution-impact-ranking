@@ -924,7 +924,9 @@ min_tokens = 40
 # io_uring, which the sandbox's container denies (Operation not permitted
 # with every capability dropped), so main itself failed test-selene on the
 # first run (2026-12-28) and, as steps stop at the first failure, nothing
-# after it ran. The project's CI runs them on a plain runner.
+# after it ran. Helios's async_transfer has io_uring tests too (since
+# #1026), so test-helios skips the tests with io_uring in their name. The
+# project's CI runs all of them on a plain runner.
 [fork]
 repository = "schnelling-point/hyperflare-inference"
 keep = ["/flare-cli/target"]
@@ -954,7 +956,7 @@ quote_from = "^(error|failures:)"
 
 [[fork.steps]]
 name = "test-helios"
-run = ["cargo", "test", "--locked", "--release", "--manifest-path", "helios/Cargo.toml", "--features", "runtime-core,server", "--target-dir", "flare-cli/target"]
+run = ["cargo", "test", "--locked", "--release", "--manifest-path", "helios/Cargo.toml", "--features", "runtime-core,server", "--target-dir", "flare-cli/target", "--", "--skip", "io_uring"]
 minutes = 90
 quote_from = "^(error|failures:)"
 
