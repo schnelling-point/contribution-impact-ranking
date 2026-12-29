@@ -87,9 +87,17 @@ got wrong. The steps that remain are:
 1. **Failures count.** A pull request whose merge fails a step the
    revision passes would break a check that names the step and quotes the
    output, and its place would drop.
-2. **Outcomes.** Each day's sets would be kept and scored against what the
-   maintainers then merge or close, beside simple orders such as oldest
-   first or most reactions.
+2. **Outcomes.** Each day's review order is kept
+   (`history/<slug>/<date>.csv`, since 2026-12-29). It would be scored
+   against what the maintainers then merge or close: for each merged pull
+   request, where it stood each day before, and how the order compares
+   with simple ones such as oldest first or most reactions. The snapshot
+   keeps closed pull requests with their `merged_at`, so the outcomes are
+   already recorded; what is missing is the scoring, and then a way to
+   score a changed weight on the kept days before it goes live. Merges
+   from before the orders were kept could be scored too, by rebuilding
+   each day's order from the snapshot and the work clone as they were,
+   which is more work and comes after.
 3. **Publishing.** The daily workflow would push the branch to the fork
    named in `[fork]`, with a token that can push only there, and the page
    would say what the fork contains, what is left out and how its build
@@ -97,12 +105,35 @@ got wrong. The steps that remain are:
 
    ```toml
    [fork]
-   repository = "owner/candle"   # the fork to publish to
-   branch = "next"               # the branch a plan is pushed to
+   repository = "schnelling-point/candle"   # the fork to publish to
+   branch = "main"                          # the branch the set is pushed to
    ```
 
-4. **A fork's set.** The first few of several lanes, or pull requests
-   chosen in the config.
+   The fork's `main` is the target's `main` with the set merged in, one
+   merge commit per pull request, remade each day as the target moves and
+   pull requests merge or close; nothing else lives on it. GitHub has no
+   scheduled sync for forks, so this push is also what keeps a fork
+   current. Decided 2026-12-29: the forks are `schnelling-point/candle`,
+   `tokenizers`, `text-embeddings-inference` and `hyperflare-inference`,
+   each with only `main`.
+
+4. **A fork's set.** The lanes the target builds, merged in lane order
+   (fast, standard, careful), leaving out a pull request that conflicts
+   with one already merged from an earlier lane; or pull requests chosen
+   in the config. The set is chosen by the published rules alone: no
+   author, including the people who run the forks, has any weight.
+
+5. **Pull requests to the fork.** People who use a fork would find and fix
+   bugs in it, and could open pull requests there. Such a pull request
+   would be snapshotted and ranked like the target's own, built with the
+   set, and, when it passes, carried to the target as a pull request from
+   the fork that keeps the author's commits, so the fork stands between
+   its users and the target's maintainers: finding, testing and arranging
+   work before it reaches them. What that needs: the snapshot reading two
+   repositories into one report, a lane for the fork's own pull requests,
+   and rules for when one is carried upstream (built and passing, not a
+   duplicate of an open upstream pull request, the author agreeing in the
+   description).
 
 A Candle fork would come first.
 

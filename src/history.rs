@@ -1,11 +1,16 @@
 //! The backlog's history: a CSV with one row of counts per day, covering
-//! the open pull requests and issues, each lane and each check. The daily
-//! workflow commits it, which also keeps GitHub from disabling the
-//! workflow's schedule for inactivity.
+//! the open pull requests and issues, each lane and each check, and a CSV
+//! per day of the review order, one row per open pull request with the
+//! facts its place comes from. The daily workflow commits both, which also
+//! keeps GitHub from disabling the workflow's schedule for inactivity.
+
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
 use crate::checks;
+use crate::order::Lane;
 use crate::report::Report;
 
 /// Returns one day's row of counts, as (column, value) pairs.
@@ -41,6 +46,86 @@ pub fn counts(report: &Report) -> Result<Vec<(String, String)>> {
         row.push((name.replace('-', "_"), count.to_string()));
     }
     Ok(row)
+}
+
+/// The columns of a day's review order.
+pub const ORDER_COLUMNS: &[&str] = &[
+    "lane",
+    "place",
+    "number",
+    "updated_at",
+    "draft",
+    "waiting",
+    "tier",
+    "lowered",
+    "fix",
+    "votes",
+    "own_votes",
+    "review_hours",
+    "effective_lines",
+    "conflicts",
+    "replaced",
+    "checks",
+    "score",
+];
+
+/// Returns the day's review order as CSV: every open pull request, lane by
+/// lane in review order, with the facts its place comes from. Kept one
+/// file per day, it is what a later ranking can be scored against: where
+/// each pull request stood each day, and what the maintainers then merged
+/// or closed. The values are numbers and keywords, so nothing is quoted;
+/// checks are separated by spaces. Fails as [`counts`] does when the
+/// snapshot has no date.
+pub fn order(report: &Report) -> Result<String> {
+    if report.synced_at.is_none() {
+        bail!("the snapshot has never been updated; run `snapshot` first");
+    }
+    let mut out = ORDER_COLUMNS.join(",");
+    out.push('\n');
+    let flag = |on: bool| if on { "yes" } else { "no" };
+    for lane in Lane::ALL {
+        for number in report.lanes.get(&lane).into_iter().flatten() {
+            let Some(change) = report.change(*number) else {
+                continue;
+            };
+            let checks: Vec<&str> = change.checks.iter().map(|c| c.name()).collect();
+            let _ = writeln!(
+                out,
+                "{},{},{},{},{},{},{},{},{},{},{},{:.2},{},{},{},{},{}",
+                lane.name(),
+                change.rank,
+                change.number,
+                change.updated_at,
+                flag(change.draft),
+                flag(!change.waiting.is_empty()),
+                change.risk.tier.name(),
+                flag(change.risk.lowered),
+                change.fix.map_or("", |fix| fix.severity.key()),
+                change.votes.total(),
+                change.votes.own,
+                change.size.hours,
+                change.size.effective,
+                change.conflicts.len(),
+                change.replaced,
+                checks.join(" "),
+                change.score,
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// Where a day's order goes, beside the counts: `history/<slug>.csv` keeps
+/// its orders in `history/<slug>/<date>.csv`. The date is the row's.
+pub fn order_path(history: &Path, row: &[(String, String)]) -> Result<PathBuf> {
+    let Some((_, day)) = row.iter().find(|(column, _)| column == "date") else {
+        bail!("the row has no date");
+    };
+    let dir = history.with_extension("");
+    if dir == history {
+        bail!("{} has no extension to replace", history.display());
+    }
+    Ok(dir.join(format!("{day}.csv")))
 }
 
 /// Summarizes a row in one line, such as
@@ -188,6 +273,17 @@ mod tests {
             merge(history, &day).unwrap(),
             "date,pull_requests,new,stale\n2026-12-03,490,,7\n2026-12-04,493,2,\n"
         );
+    }
+
+    #[test]
+    fn a_days_order_goes_beside_the_counts() {
+        let day = row(&[("date", "2026-12-29"), ("pull_requests", "493")]);
+        assert_eq!(
+            order_path(Path::new("history/o-candle.csv"), &day).unwrap(),
+            Path::new("history/o-candle/2026-12-29.csv")
+        );
+        assert!(order_path(Path::new("history/o-candle"), &day).is_err());
+        assert!(order_path(Path::new("history/o-candle.csv"), &row(&[])).is_err());
     }
 
     #[test]

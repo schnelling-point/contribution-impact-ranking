@@ -141,6 +141,8 @@ jobs:
       # The report, in its folder of the site.
       OUT: data/site/${{ matrix.target.slug }}
       HISTORY: history/${{ matrix.target.slug }}.csv
+      # Each day's review order, a CSV per day.
+      ORDERS: history/${{ matrix.target.slug }}
       # The commit of main that the day's row was added to, for the history
       # job.
       HISTORY_BASE: history/${{ matrix.target.slug }}.base
@@ -233,10 +235,11 @@ jobs:
           fi
 
       # Adds the day's row to the history as it is on main now, which is
-      # ahead of this run's commit when an older run is re-run. The history
-      # job commits on top of that same commit of main, so its rebase keeps
-      # any row committed since, or stops at a conflict. If the history
-      # can't be read, only this step fails, not the page or the board.
+      # ahead of this run's commit when an older run is re-run, and writes
+      # the day's review order beside it. The history job commits on top of
+      # that same commit of main, so its rebase keeps any row committed
+      # since, or stops at a conflict. If the history can't be read, only
+      # this step fails, not the page or the board.
       - name: Count the day
         id: count
         continue-on-error: true
@@ -270,8 +273,9 @@ jobs:
           path: data/site
           retention-days: 14
 
-      # The history with the day's row, and the commit it was based on, for
-      # the history job to commit. Kept a week so that job can be re-run.
+      # The history with the day's row, the day's review order, and the
+      # commit they were based on, for the history job to commit. Kept a
+      # week so that job can be re-run.
       - name: Keep the history
         if: ${{ steps.count.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -280,6 +284,7 @@ jobs:
           path: |
             ${{ env.HISTORY }}
             ${{ env.HISTORY_BASE }}
+            ${{ env.ORDERS }}
           retention-days: 7
 
       # Puts every open pull request on the board named in the target's
@@ -702,9 +707,9 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
-  # Commits each target's counts to main. It is a separate job so the only
-  # token that can push is never in a job that handles pull requests, and
-  # it runs nothing but git.
+  # Commits each target's counts and review order to main. It is a separate
+  # job so the only token that can push is never in a job that handles pull
+  # requests, and it runs nothing but git.
   history:
     name: history ${{ matrix.target.slug }}
     needs: [build, report]
@@ -725,6 +730,7 @@ jobs:
       SLUG: ${{ matrix.target.slug }}
       REPOSITORY: ${{ matrix.target.repository }}
       HISTORY: history/${{ matrix.target.slug }}.csv
+      ORDERS: history/${{ matrix.target.slug }}
     steps:
       # A target whose count failed has no artifact.
       - name: Get the day's counts
@@ -759,16 +765,21 @@ jobs:
           GIT_COMMITTER_NAME: github-actions[bot]
           GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
         run: |
-          mkdir -p history
+          mkdir -p history "$ORDERS"
           cp "$RUNNER_TEMP/day/$SLUG.csv" "$HISTORY"
-          git add "$HISTORY"
+          cp "$RUNNER_TEMP/day/$SLUG"/*.csv "$ORDERS/"
+          git add "$HISTORY" "$ORDERS"
           if git diff --cached --quiet; then
-            echo "The counts are those already committed."
+            echo "The counts and the order are those already committed."
             exit 0
           fi
-          # The days of the rows added or changed.
+          # The days of the rows added or changed, or of the orders if only
+          # an order changed.
           days=$(git diff --cached -U0 -- "$HISTORY" | sed -n 's/^+\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\),.*/\1/p' | paste -sd ' ' -)
-          git commit -q -m "Record $REPOSITORY backlog counts for $days"
+          if [ -z "$days" ]; then
+            days=$(git diff --cached --name-only -- "$ORDERS" | sed -n 's|.*/\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\)\.csv$|\1|p' | paste -sd ' ' -)
+          fi
+          git commit -q -m "Record $REPOSITORY backlog counts and review order for $days"
           for attempt in 1 2 3; do
             git fetch -q origin main
             git rebase -q FETCH_HEAD

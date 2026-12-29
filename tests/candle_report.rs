@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
+use contribution_impact_ranking::checks;
 use contribution_impact_ranking::claims;
 use contribution_impact_ranking::classify::Classifier;
 use contribution_impact_ranking::codegraph::CodeGraph;
@@ -3315,6 +3316,58 @@ fn the_history_row_counts_come_from_the_report() {
         ..report
     };
     assert!(history::counts(&unsynced).is_err());
+}
+
+#[test]
+fn the_days_order_has_every_open_pull_request_in_the_reports_order() {
+    let report = report();
+    let order = history::order(&report).unwrap();
+    let mut lines = order.lines();
+    assert_eq!(lines.next().unwrap(), history::ORDER_COLUMNS.join(","));
+    let rows: Vec<Vec<&str>> = lines.map(|line| line.split(',').collect()).collect();
+    assert_eq!(rows.len(), report.changes.len());
+    for row in &rows {
+        assert_eq!(row.len(), history::ORDER_COLUMNS.len(), "{row:?}");
+    }
+    // Lane by lane, in each lane's review order, with places from 1.
+    let listed: Vec<(&str, usize, u64)> = rows
+        .iter()
+        .map(|row| (row[0], row[1].parse().unwrap(), row[2].parse().unwrap()))
+        .collect();
+    let mut expected = Vec::new();
+    for lane in Lane::ALL {
+        for (i, number) in report.lanes.get(&lane).into_iter().flatten().enumerate() {
+            expected.push((lane.name(), i + 1, *number));
+        }
+    }
+    assert_eq!(listed, expected);
+    // The facts a place comes from, as the report has them.
+    let row = rows.iter().find(|row| row[2] == "3668").unwrap();
+    let change = report.change(3668).unwrap();
+    assert_eq!(row[6], change.risk.tier.name());
+    assert_eq!(row[9], change.votes.total().to_string());
+    assert_eq!(row[11], format!("{:.2}", change.size.hours));
+    assert_eq!(row[13], change.conflicts.len().to_string());
+    assert_eq!(row[16], change.score.to_string());
+    let fixes: Vec<&Vec<&str>> = rows.iter().filter(|row| !row[8].is_empty()).collect();
+    assert!(!fixes.is_empty());
+    assert!(
+        fixes
+            .iter()
+            .all(|row| Severity::ALL.iter().any(|s| s.key() == row[8]))
+    );
+    let checked = rows.iter().find(|row| row[15].contains(' ')).unwrap();
+    assert!(
+        checked[15]
+            .split(' ')
+            .all(|name| checks::NAMES.contains(&name))
+    );
+    // Without a sync time there is no day to file the order under.
+    let unsynced = Report {
+        synced_at: None,
+        ..report
+    };
+    assert!(history::order(&unsynced).is_err());
 }
 
 /// The kind of each relation as its JSON names it, which must match its
