@@ -236,14 +236,18 @@ jobs:
 
       # Adds the day's row to the history as it is on main now, which is
       # ahead of this run's commit when an older run is re-run, and writes
-      # the day's review order beside it. The history job commits on top of
-      # that same commit of main, so its rebase keeps any row committed
-      # since, or stops at a conflict. If the history can't be read, only
-      # this step fails, not the page or the board.
+      # the day's review order beside it. The orders this checkout has are
+      # removed first, so the artifact holds only the day's order and the
+      # history job never copies an old run's orders back over main. The
+      # history job commits on top of that same commit of main, so its
+      # rebase keeps any row committed since, or stops at a conflict. If
+      # the history can't be read, only this step fails, not the page or
+      # the board.
       - name: Count the day
         id: count
         continue-on-error: true
         run: |
+          rm -rf "$ORDERS"
           if [ "$GITHUB_REF" = "refs/heads/main" ]; then
             git fetch -q --depth=1 origin main
             git rev-parse FETCH_HEAD > "$HISTORY_BASE"
@@ -273,9 +277,9 @@ jobs:
           path: data/site
           retention-days: 14
 
-      # The history with the day's row, the day's review order, and the
-      # commit they were based on, for the history job to commit. Kept a
-      # week so that job can be re-run.
+      # The history with the day's row, the day's review order (the only
+      # file in its directory), and the commit they were based on, for the
+      # history job to commit. Kept a week so that job can be re-run.
       - name: Keep the history
         if: ${{ steps.count.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
