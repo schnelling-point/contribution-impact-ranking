@@ -98,10 +98,8 @@ got wrong. The steps that remain are:
    from before the orders were kept could be scored too, by rebuilding
    each day's order from the snapshot and the work clone as they were,
    which is more work and comes after.
-3. **Publishing.** The daily workflow would push the branch to the fork
-   named in `[fork]`, with a token that can push only there, and the page
-   would say what the fork contains, what is left out and how its build
-   went:
+3. **Publishing.** The daily workflow pushes the branch to the fork named
+   in `[fork]`, with a token that can push only there (since 2026-12-29):
 
    ```toml
    [fork]
@@ -113,15 +111,18 @@ got wrong. The steps that remain are:
    merge commit per pull request, remade each day as the target moves and
    pull requests merge or close; nothing else lives on it. GitHub has no
    scheduled sync for forks, so this push is also what keeps a fork
-   current. Decided 2026-12-29: the forks are `schnelling-point/candle`,
-   `tokenizers`, `text-embeddings-inference` and `hyperflare-inference`,
-   each with only `main`.
+   current; a target that builds no lane gets the revision alone. The
+   forks are `schnelling-point/candle`, `tokenizers`,
+   `text-embeddings-inference` and `hyperflare-inference`, each with only
+   `main`. Still to do: the page saying what the fork contains, what is
+   left out and how its build went.
 
-4. **A fork's set.** The lanes the target builds, merged in lane order
-   (fast, standard, careful), leaving out a pull request that conflicts
-   with one already merged from an earlier lane; or pull requests chosen
-   in the config. The set is chosen by the published rules alone: no
-   author, including the people who run the forks, has any weight.
+4. **A fork's set.** The lanes the target builds, taken in lane order
+   (fast, standard, careful) as one set, which the plan rules reduce as
+   they do any set: a pull request that conflicts with, or duplicates, one
+   already in it is left out. Or pull requests chosen in the config. The
+   set is chosen by the published rules alone: no author, including the
+   people who run the forks, has any weight.
 
 5. **Pull requests to the fork.** People who use a fork would find and fix
    bugs in it, and could open pull requests there. Such a pull request

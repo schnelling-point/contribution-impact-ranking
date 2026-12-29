@@ -502,3 +502,8 @@ minor = 1
 skip = ["tests", "examples", "docs", "generated"]
 similarity = 0.6
 min_tokens = 40
+
+# The fork its main is published to. Without build steps, it gets the
+# revision alone, so it stays current with the target.
+[fork]
+repository = "schnelling-point/tokenizers"

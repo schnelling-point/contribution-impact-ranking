@@ -34,6 +34,11 @@ pub struct Target {
     /// every review lane for a target with `[fork]` steps and a sandbox to
     /// run them in, and none otherwise.
     pub lanes: Vec<String>,
+    /// The fork the workflow publishes to, `owner/name` from `[fork]
+    /// repository`, or empty if none.
+    pub fork: String,
+    /// The branch of the fork that is published, from `[fork] branch`.
+    pub fork_branch: String,
 }
 
 /// The targets of `files`, each a target's TOML, in the order given. Two
@@ -76,6 +81,8 @@ pub fn targets(files: &[PathBuf]) -> Result<Vec<Target>> {
                     .map(|lane| lane.name().to_string())
                     .collect(),
             },
+            fork: config.fork.repository.clone().unwrap_or_default(),
+            fork_branch: config.fork.branch.clone(),
         });
     }
     Ok(found)
@@ -260,6 +267,7 @@ mod tests {
             "candle.toml",
             "owner = \"huggingface\"\nname = \"candle\"",
             "[board]\nurl = \"https://github.com/users/someone/projects/2\"\n\
+             [fork]\nrepository = \"someone/candle\"\nbranch = \"next\"\n\
              [fork.sandbox]\nimage = \"rust:1\"\n[[fork.steps]]\nname = \"check\"\n\
              run = [\"cargo\", \"check\"]",
         );
@@ -280,6 +288,8 @@ mod tests {
                     branch: "main".into(),
                     board: "https://github.com/users/someone/projects/2".into(),
                     lanes: vec!["fast".into(), "standard".into(), "careful".into()],
+                    fork: "someone/candle".into(),
+                    fork_branch: "next".into(),
                 },
                 Target {
                     target: tokenizers.display().to_string(),
@@ -288,6 +298,8 @@ mod tests {
                     branch: "next".into(),
                     board: String::new(),
                     lanes: Vec::new(),
+                    fork: String::new(),
+                    fork_branch: "main".into(),
                 },
             ]
         );
@@ -299,6 +311,7 @@ mod tests {
         );
         assert!(json.contains("\"board\":\"\""), "{json}");
         assert!(json.contains("\"lanes\":[]"), "{json}");
+        assert!(json.contains("\"fork\":\"\""), "{json}");
         // Steps without a sandbox aren't built in the workflow.
         let unsandboxed = toml(
             dir.path(),
@@ -364,6 +377,8 @@ mod tests {
             branch: "main".into(),
             board: String::new(),
             lanes: Vec::new(),
+            fork: String::new(),
+            fork_branch: "main".into(),
         }
     }
 

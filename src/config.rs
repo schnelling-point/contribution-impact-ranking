@@ -116,9 +116,20 @@ pub enum PlanKind {
 
 /// The target's fork: a branch of its revision with the set of open pull
 /// requests that the report chooses merged in (see `together --branch`).
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fork {
+    /// The repository the daily workflow publishes the branch to, as
+    /// `owner/name`: a fork of the target. Its `branch` is remade each day
+    /// as the revision with the built lanes' sets merged in, so a fork
+    /// stays current with the target without a sync of its own. A target
+    /// that builds no lane gets the revision alone. Without this, nothing
+    /// is published.
+    #[serde(default)]
+    pub repository: Option<String>,
+    /// The branch of `repository` that is published, `main` by default.
+    #[serde(default = "Fork::default_branch")]
+    pub branch: String,
     /// The commands the branch must pass, in order, each run in a checkout
     /// of the branch: its build and tests, as the target's own CI runs
     /// them. A pull request whose merge makes one of them fail is left
@@ -147,6 +158,25 @@ pub struct Fork {
     /// request's code runs, always has the network (see [`Sandbox`]).
     #[serde(default)]
     pub sandbox: Option<Sandbox>,
+}
+
+impl Fork {
+    fn default_branch() -> String {
+        "main".to_string()
+    }
+}
+
+/// Without a `[fork]` table: nothing published, no steps, `main`.
+impl Default for Fork {
+    fn default() -> Self {
+        Fork {
+            repository: None,
+            branch: Fork::default_branch(),
+            steps: Vec::new(),
+            keep: None,
+            sandbox: None,
+        }
+    }
 }
 
 /// A container image to run the steps in. Each commit gets a fresh
@@ -1139,6 +1169,35 @@ impl Config {
                 }
             }
         }
+        if let Some(repository) = &self.fork.repository {
+            let plain = |part: &str| {
+                !part.is_empty()
+                    && !part.starts_with('.')
+                    && part
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+            };
+            match repository.split_once('/') {
+                Some((owner, name)) if plain(owner) && plain(name) => {
+                    if owner == self.repository.owner && name == self.repository.name {
+                        problems.push(problem(
+                            "fork.repository",
+                            "is the target itself; name a fork of it",
+                        ));
+                    }
+                }
+                _ => problems.push(problem("fork.repository", "is not owner/name")),
+            }
+        }
+        if self.fork.branch.trim().is_empty()
+            || self
+                .fork
+                .branch
+                .contains(|c: char| c.is_whitespace() || c == ':')
+            || self.fork.branch.starts_with('-')
+        {
+            problems.push(problem("fork.branch", "is not a branch name"));
+        }
 
         if problems.is_empty() {
             Ok(endpoints)
@@ -1549,6 +1608,30 @@ mod tests {
                 "fork.sandbox.env.A=B",
             ]
         );
+    }
+
+    #[test]
+    fn a_forks_repository_is_another_owners_and_its_branch_is_a_name() {
+        let toml = |fork: &str| {
+            format!("{HEADER}[fork]\n{fork}[endpoints.models]\npaths = [\"models/*\"]\n")
+        };
+        let config = Config::parse(&toml("")).unwrap();
+        assert_eq!(config.fork.repository, None);
+        assert_eq!(config.fork.branch, "main");
+        assert!(check(&toml("")).is_ok());
+        let named = toml("repository = \"someone/n\"\nbranch = \"next\"\n");
+        let config = Config::parse(&named).unwrap();
+        assert_eq!(config.fork.repository.as_deref(), Some("someone/n"));
+        assert_eq!(config.fork.branch, "next");
+        assert!(check(&named).is_ok());
+        for bad in ["o/n", "someone", "some one/n", "/n", "a/b/c"] {
+            let problems = check(&toml(&format!("repository = \"{bad}\"\n"))).unwrap_err();
+            assert_eq!(locations(&problems), ["fork.repository"], "{bad}");
+        }
+        for bad in ["", " ", "a b", "a:b", "-x"] {
+            let problems = check(&toml(&format!("branch = \"{bad}\"\n"))).unwrap_err();
+            assert_eq!(locations(&problems), ["fork.branch"], "{bad:?}");
+        }
     }
 
     #[test]

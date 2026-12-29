@@ -74,6 +74,7 @@ jobs:
       targets: ${{ steps.targets.outputs.targets }}
       picks: ${{ steps.targets.outputs.picks }}
       built: ${{ steps.targets.outputs.built }}
+      published: ${{ steps.targets.outputs.published }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,10 +91,11 @@ jobs:
         run: cargo build --release --locked
 
       # Lists each target's TOML, slug (owner-name), repository, branch,
-      # board and the lanes whose plans it builds, as JSON for the
-      # per-target jobs. `picks` has one entry per lane to build, and
-      # `built` one per target that builds any. Fails on a TOML that doesn't
-      # parse, or on two targets for the same repository.
+      # board, the lanes whose plans it builds and the fork it publishes
+      # to, as JSON for the per-target jobs. `picks` has one entry per lane
+      # to build, `built` one per target that builds any, and `published`
+      # one per target with a fork. Fails on a TOML that doesn't parse, or
+      # on two targets for the same repository.
       - name: List the targets
         id: targets
         run: |
@@ -104,6 +106,8 @@ jobs:
           echo "picks=$picks" >> "$GITHUB_OUTPUT"
           built=$(jq -c '[.[] | select(.lanes != [])]' <<<"$targets")
           echo "built=$built" >> "$GITHUB_OUTPUT"
+          published=$(jq -c '[.[] | select(.fork != "")]' <<<"$targets")
+          echo "published=$published" >> "$GITHUB_OUTPUT"
 
       - name: Keep the tool
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -595,6 +599,161 @@ jobs:
           path: data/site
           retention-days: 14
           overwrite: true
+
+  # Publishes a target's fork: the branch named in [fork] of the repository
+  # named there becomes the day's revision with the built lanes' sets
+  # merged in, one merge commit per pull request, taken in lane order as
+  # one set that the plan rules reduce (a pull request that conflicts with
+  # or duplicates one already in the set is left out). A target that
+  # builds no lane, or whose lanes built nothing, gets the revision alone,
+  # so its fork stays current. The branch is remade from the revision each
+  # day, so the push replaces what was there. The job runs none of the
+  # pull requests' code: it only merges and pushes. Its token, the secret
+  # FORK_TOKEN, must be able to push to the forks and nothing else; the
+  # job runs only on main, and the token is used only in the push.
+  publish:
+    name: publish ${{ matrix.target.slug }}
+    needs: [build, report, picks]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.build.outputs.published != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.build.outputs.published) }}
+    env:
+      TARGET: ${{ matrix.target.target }}
+      SLUG: ${{ matrix.target.slug }}
+      REV: origin/${{ matrix.target.branch }}
+      FORK: ${{ matrix.target.fork }}
+      FORK_BRANCH: ${{ matrix.target.fork_branch }}
+      STATE: |
+        data/${{ matrix.target.slug }}.sqlite
+        data/${{ matrix.target.slug }}.git
+        data/${{ matrix.target.slug }}.full
+      # The branch made in the clone, then pushed as the fork's branch.
+      MADE: published
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the token
+        env:
+          FORK_TOKEN: ${{ secrets.FORK_TOKEN }}
+        run: |
+          if [ -z "$FORK_TOKEN" ]; then
+            echo "::warning::$TARGET names the fork $FORK, but the secret FORK_TOKEN is not set; not publishing"
+            echo "skip=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Clone ${{ matrix.target.repository }}
+        if: ${{ env.skip != 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.target.repository }}
+          path: clone
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Get the tool
+        if: ${{ env.skip != 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tool
+          path: tool
+
+      - name: Make the tool runnable
+        if: ${{ env.skip != 'true' }}
+        run: chmod +x "$TOOL"
+
+      # The day's report, for the revision it compared with. A target
+      # whose report job failed has none, and its fork is left as it is.
+      - name: Get the day's report
+        id: report
+        if: ${{ env.skip != 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report-${{ matrix.target.slug }}
+          path: report
+
+      - name: Go back to the report's revision
+        if: ${{ env.skip != 'true' && steps.report.outcome == 'success' }}
+        run: git -C clone update-ref "refs/remotes/$REV" "$(jq -r .commit "report/$SLUG/report.json")"
+
+      # Each lane's build, if any was built: picks/picks-<slug>-<lane>/.
+      - name: Get the lanes' picks
+        if: ${{ env.skip != 'true' && steps.report.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: picks-${{ matrix.target.slug }}-*
+          path: picks
+
+      # The set: what each built lane merged, after its build left out what
+      # broke a step, in lane order. A lane's merged list is empty when its
+      # branch failed on the revision itself, since then nothing can be
+      # blamed on a pull request; such a lane adds nothing.
+      - name: Choose the set
+        id: set
+        if: ${{ env.skip != 'true' && steps.report.outcome == 'success' }}
+        env:
+          LANES: ${{ toJSON(matrix.target.lanes) }}
+        run: |
+          numbers=""
+          for lane in $(jq -r '.[]' <<<"$LANES"); do
+            file="picks/picks-$SLUG-$lane/$SLUG-$lane.json"
+            if [ -f "$file" ]; then
+              failed=$(jq '[.branch.built.run.steps[] | select(.passed | not)] | length' "$file")
+              if [ "$failed" != 0 ]; then
+                echo "The $lane lane's branch fails a step, so none of it is published"
+                continue
+              fi
+              numbers="$numbers $(jq -r '.branch.built.merged | join(" ")' "$file")"
+            fi
+          done
+          numbers=$(tr -s ' ' '\n' <<<"$numbers" | sed '/^$/d' | awk '!seen[$0]++' | paste -sd ' ' -)
+          echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
+          echo "Publishing ${numbers:-the revision alone} to $FORK $FORK_BRANCH"
+
+      - name: Restore the snapshot
+        if: ${{ env.skip != 'true' && steps.set.outputs.numbers != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.STATE }}
+          key: snapshot-${{ matrix.target.slug }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: snapshot-${{ matrix.target.slug }}-${{ github.run_id }}-
+          fail-on-cache-miss: true
+
+      # The branch: the revision with the set merged in, as the plan rules
+      # reduce it. A set that can't be merged at all leaves the fork at the
+      # revision.
+      - name: Make the branch
+        if: ${{ env.skip != 'true' && steps.report.outcome == 'success' }}
+        env:
+          NUMBERS: ${{ steps.set.outputs.numbers }}
+        run: |
+          if [ -n "$NUMBERS" ]; then
+            # shellcheck disable=SC2086
+            if ./"$TOOL" together --target "$TARGET" --repo clone --rev "$REV" --branch "$MADE" $NUMBERS \
+                | tee -a "$GITHUB_STEP_SUMMARY"; then
+              exit 0
+            fi
+            echo "::warning::The set could not be merged; publishing the revision alone"
+          fi
+          git -C clone branch -f "$MADE" "$REV"
+
+      - name: Push the fork's branch
+        if: ${{ env.skip != 'true' && steps.report.outcome == 'success' }}
+        env:
+          FORK_TOKEN: ${{ secrets.FORK_TOKEN }}
+        run: |
+          git -C clone push --force "https://x-access-token:${FORK_TOKEN}@github.com/${FORK}.git" \
+            "$MADE:refs/heads/$FORK_BRANCH" 2>&1 | sed "s/${FORK_TOKEN}/***/g"
+          echo "Published $(git -C clone rev-parse --short "$MADE") as $FORK $FORK_BRANCH" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Puts the reports together as the site: a folder per target and a page
   # listing them. A target without a report this run keeps the page the
