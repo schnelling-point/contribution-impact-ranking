@@ -17,6 +17,7 @@ pub mod local;
 pub mod manifest;
 pub mod model;
 pub mod order;
+pub mod outcomes;
 pub mod problems;
 pub mod project;
 pub mod proposed;

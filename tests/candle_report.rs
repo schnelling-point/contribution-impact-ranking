@@ -3346,9 +3346,10 @@ fn the_days_order_has_every_open_pull_request_in_the_reports_order() {
     let change = report.change(3668).unwrap();
     assert_eq!(row[6], change.risk.tier.name());
     assert_eq!(row[9], change.votes.total().to_string());
-    assert_eq!(row[11], format!("{:.2}", change.size.hours));
+    assert_eq!(row[11], change.size.hours.to_string());
     assert_eq!(row[13], change.conflicts.len().to_string());
-    assert_eq!(row[16], change.score.to_string());
+    assert_eq!(row[15], change.radius().to_string());
+    assert_eq!(row[17], change.score.to_string());
     let fixes: Vec<&Vec<&str>> = rows.iter().filter(|row| !row[8].is_empty()).collect();
     assert!(!fixes.is_empty());
     assert!(
@@ -3356,9 +3357,9 @@ fn the_days_order_has_every_open_pull_request_in_the_reports_order() {
             .iter()
             .all(|row| Severity::ALL.iter().any(|s| s.key() == row[8]))
     );
-    let checked = rows.iter().find(|row| row[15].contains(' ')).unwrap();
+    let checked = rows.iter().find(|row| row[16].contains(' ')).unwrap();
     assert!(
-        checked[15]
+        checked[16]
             .split(' ')
             .all(|name| checks::NAMES.contains(&name))
     );

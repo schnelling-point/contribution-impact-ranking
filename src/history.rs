@@ -65,6 +65,7 @@ pub const ORDER_COLUMNS: &[&str] = &[
     "effective_lines",
     "conflicts",
     "replaced",
+    "radius",
     "checks",
     "score",
 ];
@@ -74,8 +75,11 @@ pub const ORDER_COLUMNS: &[&str] = &[
 /// file per day, it is what a later ranking can be scored against: where
 /// each pull request stood each day, and what the maintainers then merged
 /// or closed. The values are numbers and keywords, so nothing is quoted;
-/// checks are separated by spaces. Fails as [`counts`] does when the
-/// snapshot has no date.
+/// checks are separated by spaces. Review hours and the score are kept
+/// with their full precision, so that the rows can be scored again with
+/// other weights (see [`crate::outcomes`]); the orders of 2026-12-29 and
+/// 2026-12-30 have the hours rounded to two decimals. Fails as [`counts`]
+/// does when the snapshot has no date.
 pub fn order(report: &Report) -> Result<String> {
     if report.synced_at.is_none() {
         bail!("the snapshot has never been updated; run `snapshot` first");
@@ -91,7 +95,7 @@ pub fn order(report: &Report) -> Result<String> {
             let checks: Vec<&str> = change.checks.iter().map(|c| c.name()).collect();
             let _ = writeln!(
                 out,
-                "{},{},{},{},{},{},{},{},{},{},{},{:.2},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 lane.name(),
                 change.rank,
                 change.number,
@@ -107,6 +111,7 @@ pub fn order(report: &Report) -> Result<String> {
                 change.size.effective,
                 change.conflicts.len(),
                 change.replaced,
+                change.radius(),
                 checks.join(" "),
                 change.score,
             );
@@ -121,11 +126,17 @@ pub fn order_path(history: &Path, row: &[(String, String)]) -> Result<PathBuf> {
     let Some((_, day)) = row.iter().find(|(column, _)| column == "date") else {
         bail!("the row has no date");
     };
+    Ok(orders_dir(history)?.join(format!("{day}.csv")))
+}
+
+/// The directory a history's orders are in: the history's path without
+/// its extension.
+pub fn orders_dir(history: &Path) -> Result<PathBuf> {
     let dir = history.with_extension("");
     if dir == history {
         bail!("{} has no extension to replace", history.display());
     }
-    Ok(dir.join(format!("{day}.csv")))
+    Ok(dir)
 }
 
 /// Summarizes a row in one line, such as

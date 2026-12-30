@@ -266,6 +266,22 @@ November 2026, 388 of the 468 open pull requests had no reactions at all),
 so the other factors decide most of each lane. Candle squares votes
 (`votes = 2`): with an exponent of 1, one vote only doubles a score.
 
+**Outcomes.** The daily run keeps each day's order
+(`history/<slug>/<date>.csv`: every open pull request with its lane,
+place and the facts its place came from) and the snapshot keeps the pull
+requests that close, with when and whether they merged. `outcomes` scores
+the kept orders against them: over every pair of a pull request merged
+since and another one listed the same day, the share the order put the
+merged one first (1 is perfect, 0.5 is chance), the same against the ones
+closed without merging, and the merged ones in the first 10 and 25 places,
+each for the kept order, for oldest first, newest activity first, most
+votes first and smallest first, and for the kept rows reordered by the
+score with other exponents (`--rank votes=1,hours=0.5`). Pairs are pooled
+over the days, so a day with one merge doesn't count as much as a day
+with ten. Merged pull requests are listed with where they stood each day,
+so a weight change can be checked against real merges before it goes
+live, instead of judged by eye.
+
 **Conflicts** come from `git merge-tree`. Each open pull request is merged
 onto the revision, or onto the branch it merges into. A pull request that
 doesn't merge cleanly says so and counts no conflicts. One that merges

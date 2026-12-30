@@ -88,14 +88,23 @@ got wrong. The steps that remain are:
    revision passes would break a check that names the step and quotes the
    output, and its place would drop.
 2. **Outcomes.** Each day's review order is kept
-   (`history/<slug>/<date>.csv`, since 2026-12-29). It would be scored
-   against what the maintainers then merge or close: for each merged pull
-   request, where it stood each day before, and how the order compares
-   with simple ones such as oldest first or most reactions. The snapshot
-   keeps closed pull requests with their `merged_at`, so the outcomes are
-   already recorded; what is missing is the scoring, and then a way to
-   score a changed weight on the kept days before it goes live. Merges
-   from before the orders were kept could be scored too, by rebuilding
+   (`history/<slug>/<date>.csv`, since 2026-12-29), and `outcomes`
+   scores the kept orders against what the maintainers then did (since
+   2026-12-30): for each pull request merged since, where it stood each
+   day it was listed; and for the kept order and simple ones (oldest
+   first, newest activity first, most votes first, smallest first), the
+   share of pairs of a merged pull request and another listed one that
+   put the merged one first (1 is perfect, 0.5 is chance), the same
+   against the ones closed without merging, and how many merged ones were
+   in the first 10 and 25 places. `--rank votes=1,hours=0.5` scores the
+   kept rows reordered by the score with other exponents, so a weight
+   change is checked against real merges on the kept days before it goes
+   live; the rows carry the facts the score uses, so no rebuild is needed
+   for that. Stacks and clusters aren't in the rows, so a reordering
+   leaves those rules out. The daily run prints the scoring in its
+   summary. Still to do: a factor the rows don't carry yet (unblocking,
+   test conflicts) needs a column added before it can be scored; and
+   merges from before the orders were kept could be scored by rebuilding
    each day's order from the snapshot and the work clone as they were,
    which is more work and comes after.
 3. **Publishing.** The daily workflow pushes the branch to the fork named
