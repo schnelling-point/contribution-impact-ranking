@@ -17,6 +17,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::model::{Change, ChangedFile, Commit, Item, ItemKind, ItemRef, ItemState};
+use crate::outcomes::Outcome;
 use crate::repo::{FACTS_VERSION, Facts, Footprint};
 
 const SCHEMA_VERSION: i64 = 6;
@@ -565,6 +566,26 @@ impl Store {
         Ok(states)
     }
 
+    /// What became of every change of `repo` (see [`Outcome`]): merged or
+    /// closed, with when, or still open.
+    pub fn outcomes(&self, repo: &str) -> Result<HashMap<u64, Outcome>> {
+        let mut statement = self.conn.prepare(
+            "SELECT items.number, items.state, changes.merged_at, items.closed_at
+             FROM items JOIN changes ON changes.repo = items.repo AND changes.number = items.number
+             WHERE items.repo = ?1 AND items.kind = ?2",
+        )?;
+        let mut rows = statement.query(params![repo, text(&ItemKind::Change)])?;
+        let mut outcomes = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let number: u64 = row.get(0)?;
+            let state: ItemState = from_text(&row.get::<_, String>(1)?)?;
+            let outcome = Outcome::of(state, optional_time(row, 2)?, optional_time(row, 3)?)
+                .with_context(|| format!("#{number} in the snapshot"))?;
+            outcomes.insert(number, outcome);
+        }
+        Ok(outcomes)
+    }
+
     /// The issues of `repo` that its open changes close, by the source's
     /// closing references, and that the snapshot lacks, in number order.
     /// These are issues that were closed before the snapshot tracked
@@ -876,6 +897,34 @@ mod tests {
         store.upsert(&items).unwrap();
         assert_eq!(store.items("huggingface/candle").unwrap(), items);
         assert!(store.items("other/repo").unwrap().is_empty());
+    }
+
+    #[test]
+    fn outcomes_say_what_became_of_each_change() {
+        let mut items = candle();
+        let repo = "huggingface/candle";
+        let merged_at: Timestamp = "2026-12-30T10:00:00Z".parse().unwrap();
+        let closed_at: Timestamp = "2026-12-30T11:00:00Z".parse().unwrap();
+        {
+            let merged = items.iter_mut().find(|i| i.number == 3668).unwrap();
+            merged.state = ItemState::Merged;
+            merged.closed_at = Some(merged_at);
+            merged.change.as_mut().unwrap().merged_at = Some(merged_at);
+            let closed = items.iter_mut().find(|i| i.number == 4079).unwrap();
+            closed.state = ItemState::Closed;
+            closed.closed_at = Some(closed_at);
+        }
+        let mut store = Store::in_memory().unwrap();
+        store.upsert(&items).unwrap();
+        let outcomes = store.outcomes(repo).unwrap();
+        let changes = items.iter().filter(|i| i.change.is_some()).count();
+        assert_eq!(outcomes.len(), changes);
+        assert_eq!(outcomes[&3668], Outcome::Merged(merged_at));
+        assert_eq!(outcomes[&4079], Outcome::Closed(closed_at));
+        assert_eq!(outcomes[&4082], Outcome::Open);
+        // Issues have no outcome here.
+        assert!(!outcomes.contains_key(&3582));
+        assert!(store.outcomes("other/repo").unwrap().is_empty());
     }
 
     #[test]

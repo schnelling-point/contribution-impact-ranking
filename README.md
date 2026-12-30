@@ -101,7 +101,8 @@ of each is slow; later runs are incremental.
 | `report` | Write the HTML page, CSV and JSON |
 | `related` | List the open work a branch or pull request relates to |
 | `together` | Choose a set of pull requests that merge cleanly together, and optionally build it |
-| `count` | Record the day's backlog counts in a history CSV |
+| `count` | Record the day's backlog counts in a history CSV, and its review order beside it |
+| `outcomes` | Score the kept review orders against what was then merged or closed, and other weights against the kept ones |
 | `sync-project` | Mirror the ranking onto a GitHub Projects board |
 | `targets`, `site` | Used by the daily workflow to build the multi-target site |
 | `record-fixtures`, `record-facts` | Record test fixtures |
@@ -160,7 +161,8 @@ cargo run -- check-config targets/<owner>-<name>.toml --repo <clone> --rev origi
 `.github/workflows/report.yml` runs once a day for every TOML file in
 `targets/`. It updates each target's snapshot (cached between runs), writes
 its report, commits the day's counts to `history/<owner>-<name>.csv` and
-its review order to `history/<owner>-<name>/<date>.csv`, and syncs the
+its review order to `history/<owner>-<name>/<date>.csv` (scoring the
+orders kept so far in the run's summary), and syncs the
 target's project board if it has one (using the `PROJECT_TOKEN` secret). If the repository variable `PAGES` is `true`, it publishes all the
 reports to GitHub Pages. For targets with a `[fork.sandbox]`, it also builds
 each lane's merge plan in a sandbox and shows the results on the page. For

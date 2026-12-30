@@ -65,6 +65,7 @@ pub const ORDER_COLUMNS: &[&str] = &[
     "effective_lines",
     "conflicts",
     "replaced",
+    "radius",
     "checks",
     "score",
 ];
@@ -91,7 +92,7 @@ pub fn order(report: &Report) -> Result<String> {
             let checks: Vec<&str> = change.checks.iter().map(|c| c.name()).collect();
             let _ = writeln!(
                 out,
-                "{},{},{},{},{},{},{},{},{},{},{},{:.2},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{:.2},{},{},{},{},{},{}",
                 lane.name(),
                 change.rank,
                 change.number,
@@ -107,6 +108,7 @@ pub fn order(report: &Report) -> Result<String> {
                 change.size.effective,
                 change.conflicts.len(),
                 change.replaced,
+                change.radius(),
                 checks.join(" "),
                 change.score,
             );
@@ -121,11 +123,17 @@ pub fn order_path(history: &Path, row: &[(String, String)]) -> Result<PathBuf> {
     let Some((_, day)) = row.iter().find(|(column, _)| column == "date") else {
         bail!("the row has no date");
     };
+    Ok(orders_dir(history)?.join(format!("{day}.csv")))
+}
+
+/// The directory a history's orders are in: the history's path without
+/// its extension.
+pub fn orders_dir(history: &Path) -> Result<PathBuf> {
     let dir = history.with_extension("");
     if dir == history {
         bail!("{} has no extension to replace", history.display());
     }
-    Ok(dir.join(format!("{day}.csv")))
+    Ok(dir)
 }
 
 /// Summarizes a row in one line, such as

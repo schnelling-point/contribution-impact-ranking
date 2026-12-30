@@ -238,6 +238,20 @@ jobs:
             } | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
+      # Scores the orders kept so far against the snapshot, which by now
+      # knows which of their pull requests were merged or closed since.
+      # Only a summary: the orders themselves are kept by the step below.
+      - name: Score the kept orders
+        continue-on-error: true
+        run: |
+          if [ -d "$ORDERS" ]; then
+            {
+              echo '```'
+              ./"$TOOL" outcomes --target "$TARGET" --history "$HISTORY"
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
       # Adds the day's row to the history as it is on main now, which is
       # ahead of this run's commit when an older run is re-run, and writes
       # the day's review order beside it. The orders this checkout has are

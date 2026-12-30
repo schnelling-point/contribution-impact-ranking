@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use contribution_impact_ranking::claims;
 use contribution_impact_ranking::classify::Classifier;
 use contribution_impact_ranking::codegraph;
-use contribution_impact_ranking::config::{Config, Repository};
+use contribution_impact_ranking::config::{Config, Rank, Repository};
 use contribution_impact_ranking::fixtures::{Fixture, GitFixture, to_ascii_json};
 use contribution_impact_ranking::fork;
 use contribution_impact_ranking::github::{self, GitHub, Http};
@@ -16,6 +16,7 @@ use contribution_impact_ranking::history;
 use contribution_impact_ranking::local;
 use contribution_impact_ranking::model::{Item, ItemKind};
 use contribution_impact_ranking::order::Lane;
+use contribution_impact_ranking::outcomes;
 use contribution_impact_ranking::project::{self, BoardRef, Sync};
 use contribution_impact_ranking::proposed::{self, Base, Proposal, ProposedBranch};
 use contribution_impact_ranking::relations::{self, Related, Relations};
@@ -373,6 +374,36 @@ enum Command {
         #[arg(long)]
         history: PathBuf,
     },
+    /// Score the kept review orders against what was then merged or
+    /// closed.
+    ///
+    /// Reads every day's order beside the history CSV
+    /// (`<history without .csv>/<date>.csv`), looks up what became of
+    /// each pull request in the snapshot, and prints where the merged
+    /// ones stood each day and how the kept order compares with simple
+    /// ones (oldest first, most votes first, smallest first) and with the
+    /// score under other exponents. Needs no clone: update the snapshot
+    /// first so that the outcomes are current.
+    Outcomes {
+        /// The target's TOML file.
+        #[arg(long)]
+        target: PathBuf,
+        /// The snapshot file. Defaults to data/<owner>-<name>.sqlite.
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// The history CSV file; the orders are in the directory beside it.
+        #[arg(long)]
+        history: PathBuf,
+        /// Other exponents to score the kept rows with, as
+        /// `votes=2,hours=0.5` (keys: votes, conflicts, replaced, hours,
+        /// radius, fixes_first), starting from the target's [rank].
+        /// Repeatable.
+        #[arg(long = "rank")]
+        ranks: Vec<String>,
+        /// Only orders from this day on (YYYY-MM-DD).
+        #[arg(long)]
+        since: Option<String>,
+    },
     /// Mirror every open pull request onto a GitHub project board.
     ///
     /// Each pull request's item gets its lane, place, risk tier, votes,
@@ -583,6 +614,13 @@ fn main() -> Result<ExitCode> {
             db,
             history,
         } => count(&target, &repo, &rev, db, &history),
+        Command::Outcomes {
+            target,
+            db,
+            history,
+            ranks,
+            since,
+        } => outcomes(&target, db, &history, &ranks, since.as_deref()),
         Command::SyncProject {
             target,
             repo,
@@ -1241,6 +1279,58 @@ fn count(
         counted(report.changes.len(), "pull request"),
         order.len().div_ceil(1024)
     );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn outcomes(
+    target: &Path,
+    db: Option<PathBuf>,
+    history: &Path,
+    ranks: &[String],
+    since: Option<&str>,
+) -> Result<ExitCode> {
+    let config = Config::load(target)?;
+    let Repository { owner, name, .. } = &config.repository;
+    let repo = format!("{owner}/{name}");
+    let db = db.unwrap_or_else(|| default_db(&config.repository));
+    if !db.exists() {
+        bail!("{} does not exist; run `snapshot` first", db.display());
+    }
+    let store = Store::open(&db)?;
+    let Some(as_of) = store.synced_at(&repo)? else {
+        bail!("the snapshot has never been updated; run `snapshot` first");
+    };
+    let known = store.outcomes(&repo)?;
+    let ranks: Vec<(String, Rank)> = ranks
+        .iter()
+        .map(|spec| Ok((spec.clone(), outcomes::rank_with(config.rank, spec)?)))
+        .collect::<Result<_>>()?;
+
+    let dir = history::orders_dir(history)?;
+    let mut dates: Vec<String> = Vec::new();
+    let entries = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?;
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "csv")
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            && since.is_none_or(|since| stem >= since)
+        {
+            dates.push(stem.to_string());
+        }
+    }
+    if dates.is_empty() {
+        bail!("no orders in {}", dir.display());
+    }
+    dates.sort();
+    let mut days = Vec::with_capacity(dates.len());
+    for date in &dates {
+        let path = dir.join(format!("{date}.csv"));
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let rows = outcomes::rows(&text).with_context(|| format!("in {}", path.display()))?;
+        days.push(outcomes::Day::new(date, rows, &known, &ranks));
+    }
+    print!("{}", outcomes::render(&repo, as_of, &days, &known));
     Ok(ExitCode::SUCCESS)
 }
 
