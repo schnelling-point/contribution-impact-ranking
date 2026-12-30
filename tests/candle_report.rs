@@ -3346,7 +3346,7 @@ fn the_days_order_has_every_open_pull_request_in_the_reports_order() {
     let change = report.change(3668).unwrap();
     assert_eq!(row[6], change.risk.tier.name());
     assert_eq!(row[9], change.votes.total().to_string());
-    assert_eq!(row[11], format!("{:.2}", change.size.hours));
+    assert_eq!(row[11], change.size.hours.to_string());
     assert_eq!(row[13], change.conflicts.len().to_string());
     assert_eq!(row[15], change.radius().to_string());
     assert_eq!(row[17], change.score.to_string());

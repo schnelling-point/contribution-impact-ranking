@@ -18,7 +18,7 @@ use jiff::Timestamp;
 
 use crate::config::Rank;
 use crate::model::ItemState;
-use crate::order::{Candidate, Lane};
+use crate::order::{self, Candidate, Lane};
 use crate::severity::Severity;
 
 /// A pull request's place in a day's order, and the facts it came from.
@@ -29,6 +29,7 @@ pub struct Row {
     pub place: usize,
     pub number: u64,
     pub updated_at: Timestamp,
+    pub draft: bool,
     pub fix: Option<Severity>,
     pub votes: u64,
     pub hours: f64,
@@ -85,6 +86,11 @@ pub fn rows(csv: &str) -> Result<Vec<Row>> {
                     .with_context(|| format!("fix {key:?} is not a severity"))?,
             ),
         };
+        let draft = match text("draft")? {
+            "yes" => true,
+            "no" => false,
+            other => bail!("draft {other:?} is not yes or no"),
+        };
         let radius = match text("radius") {
             Ok(radius) => value("radius", radius)?,
             Err(_) => 0,
@@ -94,6 +100,7 @@ pub fn rows(csv: &str) -> Result<Vec<Row>> {
             place: value("place", text("place")?)?,
             number: value("number", text("number")?)?,
             updated_at: value("updated_at", text("updated_at")?)?,
+            draft,
             fix,
             votes: value("votes", text("votes")?)?,
             hours: value("review_hours", text("review_hours")?)?,
@@ -180,38 +187,26 @@ pub fn rankings(rows: &[Row], ranks: &[(String, Rank)]) -> Vec<Ranking> {
     rankings
 }
 
-/// The rows lane by lane, each lane reordered by the score with `rank`:
-/// the fixes it puts first by their score, then the rest by theirs. Ties
-/// keep the kept order.
+/// The rows reordered as [`order::review_order`] would with `rank`:
+/// lane by lane, drafts last, then the fixes it puts first, then by
+/// score, with ties to the quicker review and the older pull request.
+/// Without bases or clusters, those rules don't apply.
 fn reordered(rows: &[Row], rank: &Rank) -> Vec<u64> {
-    let mut numbers = Vec::with_capacity(rows.len());
-    for lane in Lane::ALL {
-        let mut scored: Vec<(bool, f64, usize, u64)> = rows
-            .iter()
-            .filter(|row| row.lane == lane)
-            .map(|row| {
-                let candidate = candidate(row);
-                (
-                    !candidate.first(rank),
-                    -candidate.score(rank),
-                    row.place,
-                    row.number,
-                )
-            })
-            .collect();
-        scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
-        numbers.extend(scored.iter().map(|s| s.3));
-    }
-    numbers
+    let candidates: Vec<Candidate> = rows.iter().map(candidate).collect();
+    let lanes = order::review_order(&candidates, rank);
+    Lane::ALL
+        .into_iter()
+        .flat_map(|lane| lanes.get(&lane).into_iter().flatten().copied())
+        .collect()
 }
 
-/// The row as a candidate for [`crate::order`]'s score. It has no bases
-/// or cluster, which the score doesn't use.
+/// The row as a candidate for [`crate::order`], without bases or a
+/// cluster, which the rows don't keep.
 fn candidate(row: &Row) -> Candidate {
     Candidate {
         number: row.number,
         lane: row.lane,
-        draft: false,
+        draft: row.draft,
         votes: row.votes,
         hours: row.hours,
         conflicts: row.conflicts,
@@ -523,6 +518,7 @@ lane,place,number,updated_at,draft,waiting,tier,lowered,fix,votes,own_votes,revi
 fast,1,10,2026-12-01T00:00:00Z,no,no,low,no,breaks,0,0,0.50,20,0,0,,8
 fast,2,20,2026-12-20T00:00:00Z,no,no,low,no,,3,3,1.00,40,1,0,,8
 fast,3,30,2026-12-10T00:00:00Z,no,no,low,no,,0,0,2.00,80,0,0,stale,0.5
+fast,4,35,2026-12-25T00:00:00Z,yes,no,low,no,,9,9,0.25,10,0,0,,40
 careful,1,40,2026-12-15T00:00:00Z,no,no,high,no,,1,1,4.00,160,0,2,,1.5
 ";
 
@@ -533,15 +529,17 @@ careful,1,40,2026-12-15T00:00:00Z,no,no,high,no,,1,1,4.00,160,0,2,,1.5
     #[test]
     fn rows_are_read_by_column_name_and_radius_may_be_missing() {
         let rows = super::rows(ORDER).unwrap();
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
         assert_eq!(rows[0].lane, Lane::Fast);
+        assert!(!rows[0].draft);
+        assert!(rows[3].draft);
         assert_eq!(rows[0].fix, Some(Severity::Breaks));
         assert_eq!(rows[0].radius, 0);
         assert_eq!(rows[1].votes, 3);
         assert_eq!(rows[1].conflicts, 1);
-        assert_eq!(rows[3].lane, Lane::Careful);
-        assert_eq!(rows[3].replaced, 2);
-        assert_eq!(rows[3].hours, 4.0);
+        assert_eq!(rows[4].lane, Lane::Careful);
+        assert_eq!(rows[4].replaced, 2);
+        assert_eq!(rows[4].hours, 4.0);
 
         let with_radius: String = ORDER
             .lines()
@@ -562,6 +560,7 @@ careful,1,40,2026-12-15T00:00:00Z,no,no,high,no,,1,1,4.00,160,0,2,,1.5
         assert!(super::rows("lane,place\nfast,1,2\n").is_err());
         assert!(super::rows(&ORDER.replace("fast,1,10", "slow,1,10")).is_err());
         assert!(super::rows(&ORDER.replace("breaks", "bad")).is_err());
+        assert!(super::rows(&ORDER.replace(",yes,", ",maybe,")).is_err());
     }
 
     #[test]
@@ -592,31 +591,33 @@ careful,1,40,2026-12-15T00:00:00Z,no,no,high,no,,1,1,4.00,160,0,2,,1.5
         let rows = super::rows(ORDER).unwrap();
         let rankings = super::rankings(&rows, &[]);
         let by = |name: &str| &rankings.iter().find(|r| r.name == name).unwrap().numbers;
-        assert_eq!(by(KEPT), &[10, 20, 30, 40]);
-        assert_eq!(by("oldest first"), &[10, 20, 30, 40]);
-        assert_eq!(by("newest activity first"), &[20, 40, 30, 10]);
-        assert_eq!(by("most votes first"), &[20, 40, 10, 30]);
-        assert_eq!(by("smallest first"), &[10, 20, 30, 40]);
+        assert_eq!(by(KEPT), &[10, 20, 30, 35, 40]);
+        assert_eq!(by("oldest first"), &[10, 20, 30, 35, 40]);
+        assert_eq!(by("newest activity first"), &[35, 20, 40, 30, 10]);
+        assert_eq!(by("most votes first"), &[35, 20, 40, 10, 30]);
+        assert_eq!(by("smallest first"), &[35, 10, 20, 30, 40]);
     }
 
     #[test]
     fn other_exponents_reorder_within_the_lanes() {
         let rows = super::rows(ORDER).unwrap();
-        // Without fixes first, #20's votes beat #10's fix; the careful
-        // lane stays after the fast one whatever the scores.
+        // Without fixes first, #20's votes beat #10's fix; the draft #35
+        // stays last in its lane whatever its score, and the careful
+        // lane stays after the fast one.
         let plain = Rank::default();
         let rankings = super::rankings(&rows, &[("plain".into(), plain)]);
         assert_eq!(rankings[5].name, "plain");
-        assert_eq!(rankings[5].numbers, [20, 10, 30, 40]);
+        assert_eq!(rankings[5].numbers, [20, 10, 30, 35, 40]);
         // Fixes first puts #10 back on top.
         let fixes = rank_with(plain, "fixes_first=breaks").unwrap();
         let rankings = super::rankings(&rows, &[("fixes".into(), fixes)]);
-        assert_eq!(rankings[5].numbers, [10, 20, 30, 40]);
-        // Leaving votes and hours out leaves the score to conflicts, with
-        // ties in the kept order.
+        assert_eq!(rankings[5].numbers, [10, 20, 30, 35, 40]);
+        // Leaving votes and hours out leaves the score to conflicts; the
+        // tie between #10 and #30 goes to the quicker review, as in the
+        // report.
         let flat = rank_with(plain, "votes=0, hours=0").unwrap();
         let rankings = super::rankings(&rows, &[("flat".into(), flat)]);
-        assert_eq!(rankings[5].numbers, [20, 10, 30, 40]);
+        assert_eq!(rankings[5].numbers, [20, 10, 30, 35, 40]);
     }
 
     #[test]
@@ -704,6 +705,7 @@ careful,1,40,2026-12-15T00:00:00Z,no,no,high,no,,1,1,4.00,160,0,2,,1.5
         let day = Day::new("2026-12-29", rows.clone(), &outcomes, &[]);
         let second = Day::new("2026-12-30", rows, &outcomes, &[]);
         assert_eq!(day.kept().merged, 2);
+        assert_eq!(day.kept().listed, 5);
         let totals = super::totals(&[day.clone(), second.clone()]);
         assert_eq!(totals.len(), 5);
         assert_eq!(totals[0].0, KEPT);
@@ -712,10 +714,10 @@ careful,1,40,2026-12-15T00:00:00Z,no,no,high,no,,1,1,4.00,160,0,2,,1.5
         assert!(text.starts_with(
             "o/r: 2 orders kept, 2026-12-29 to 2026-12-30; outcomes as of 2026-12-30 12:00 UTC\n"
         ));
-        assert!(text.contains("  2026-12-29: 4 listed; 2 since merged, 1 closed;"));
+        assert!(text.contains("  2026-12-29: 5 listed; 2 since merged, 1 closed;"));
         assert!(
             text.contains(
-                "  #10 merged 2026-12-30: 2026-12-29 fast 1 of 3, 2026-12-30 fast 1 of 3\n"
+                "  #10 merged 2026-12-30: 2026-12-29 fast 1 of 4, 2026-12-30 fast 1 of 4\n"
             )
         );
         assert!(text.contains(
