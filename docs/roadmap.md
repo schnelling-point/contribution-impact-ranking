@@ -101,8 +101,16 @@ got wrong. The steps that remain are:
    change is checked against real merges on the kept days before it goes
    live; the rows carry the facts the score uses, so no rebuild is needed
    for that. Stacks and clusters aren't in the rows, so a reordering
-   leaves those rules out. The daily run prints the scoring in its
-   summary. Still to do: a factor the rows don't carry yet (unblocking,
+   leaves those rules out. Since 2026-12-31 the rows also keep each pull
+   request's days since its last activity (`idle_days`), scored with
+   `--rank idle=1`; older orders count them to the latest activity in the
+   order. On Hyperflare's first two days (94 merged), the kept order
+   scored 0.78, newest activity first 0.84, and the kept weights with
+   `idle` from 1 to 4 scored 0.81 to 0.83: two days of one person
+   merging, so `idle` stays 0 until more days and targets agree. A listed
+   pull request the snapshot doesn't know is counted as open and named,
+   since a snapshot older than the orders misses those opened and closed
+   in between. The daily run prints the scoring in its summary. Still to do: a factor the rows don't carry yet (unblocking,
    test conflicts) needs a column added before it can be scored; and
    merges from before the orders were kept could be scored by rebuilding
    each day's order from the snapshot and the work clone as they were,

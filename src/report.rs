@@ -1264,6 +1264,7 @@ impl Report {
             });
         }
 
+        let as_of = inputs.synced_at.unwrap_or_else(Timestamp::now);
         let candidates: Vec<Candidate> = reports
             .iter()
             .map(|change| Candidate {
@@ -1281,6 +1282,7 @@ impl Report {
                 cluster: change.cluster,
                 fix: change.fix.map(|fix| fix.severity),
                 radius: change.radius(),
+                idle_days: order::idle_days(change.updated_at, as_of),
             })
             .collect();
         for (change, candidate) in reports.iter_mut().zip(&candidates) {

@@ -234,8 +234,11 @@ touched but not measured.
    version, so an extraction such as `masked_fill` (11 copies) comes early,
    since merging it leaves less code to keep in step. Adding 1 to each
    count keeps a pull request without votes from sinking to the bottom.
-   Review time is at least a minute. Ties go to the quicker review, then
-   the older pull request; drafts go last.
+   Review time is at least a minute. `[rank] idle` (0 by default, which
+   leaves it out) divides the score by `(1 + days since its last
+   activity)^e`, counted to the snapshot, so a pull request someone is
+   working on comes before one that has gone quiet. Ties go to the quicker
+   review, then the older pull request; drafts go last.
 3. **Fixes first.** A target with `[rank] fixes_first` puts the fixes at
    least that serious (see [Fixes and claims](#fixes-and-claims)) before
    every other pull request in their lane. Among themselves they are
@@ -1039,8 +1042,8 @@ document the schema:
   `[fixes.severity.<name>]`: `title` and `body`, for `wrong-results`,
   `breaks`, `error-handling` and `minor`
 - `[claims]`: `hardware`
-- `[rank]`: the exponents `votes`, `conflicts`, `replaced` and `hours`;
-  `fixes_first`, the least severity that puts a fix first, and `radius`;
+- `[rank]`: the exponents `votes`, `conflicts`, `replaced`, `hours` and
+  `idle`; `fixes_first`, the least severity that puts a fix first, and `radius`;
   `[rank.severity]`: a weight for each severity
 - `[repeats]`: `skip`, `similarity` and `min_tokens`
 - `[fork]`: `repository` and `branch` (the fork the daily workflow

@@ -3349,7 +3349,11 @@ fn the_days_order_has_every_open_pull_request_in_the_reports_order() {
     assert_eq!(row[11], change.size.hours.to_string());
     assert_eq!(row[13], change.conflicts.len().to_string());
     assert_eq!(row[15], change.radius().to_string());
-    assert_eq!(row[17], change.score.to_string());
+    assert_eq!(
+        row[16],
+        order::idle_days(change.updated_at, report.synced_at.unwrap()).to_string()
+    );
+    assert_eq!(row[18], change.score.to_string());
     let fixes: Vec<&Vec<&str>> = rows.iter().filter(|row| !row[8].is_empty()).collect();
     assert!(!fixes.is_empty());
     assert!(
@@ -3357,9 +3361,9 @@ fn the_days_order_has_every_open_pull_request_in_the_reports_order() {
             .iter()
             .all(|row| Severity::ALL.iter().any(|s| s.key() == row[8]))
     );
-    let checked = rows.iter().find(|row| row[16].contains(' ')).unwrap();
+    let checked = rows.iter().find(|row| row[17].contains(' ')).unwrap();
     assert!(
-        checked[16]
+        checked[17]
             .split(' ')
             .all(|name| checks::NAMES.contains(&name))
     );
