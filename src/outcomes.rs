@@ -37,6 +37,10 @@ pub struct Row {
     pub replaced: usize,
     /// 0 in an order kept before the column was added.
     pub radius: usize,
+    /// The days since its last activity, as of the snapshot. An order kept
+    /// before the column was added counts them to the latest activity in
+    /// the order, which the snapshot came after.
+    pub idle_days: f64,
 }
 
 /// Reads a day's order as [`crate::history::order`] writes it. Columns
@@ -95,6 +99,10 @@ pub fn rows(csv: &str) -> Result<Vec<Row>> {
             Ok(radius) => value("radius", radius)?,
             Err(_) => 0,
         };
+        let idle_days = match text("idle_days") {
+            Ok(days) => value("idle_days", days)?,
+            Err(_) => 0.0,
+        };
         rows.push(Row {
             lane,
             place: value("place", text("place")?)?,
@@ -107,7 +115,15 @@ pub fn rows(csv: &str) -> Result<Vec<Row>> {
             conflicts: value("conflicts", text("conflicts")?)?,
             replaced: value("replaced", text("replaced")?)?,
             radius,
+            idle_days,
         });
+    }
+    if !columns.contains(&"idle_days")
+        && let Some(latest) = rows.iter().map(|row| row.updated_at).max()
+    {
+        for row in &mut rows {
+            row.idle_days = order::idle_days(row.updated_at, latest);
+        }
     }
     Ok(rows)
 }
@@ -215,12 +231,13 @@ fn candidate(row: &Row) -> Candidate {
         cluster: None,
         fix: row.fix,
         radius: row.radius,
+        idle_days: row.idle_days,
     }
 }
 
 /// `base` with the exponents in `spec` changed, as `votes=2,hours=0.5`.
-/// The keys are `votes`, `conflicts`, `replaced`, `hours` and `radius`
-/// (0 to 10), and `fixes_first` (a severity's key, or `none`).
+/// The keys are `votes`, `conflicts`, `replaced`, `hours`, `radius` and
+/// `idle` (0 to 10), and `fixes_first` (a severity's key, or `none`).
 pub fn rank_with(base: Rank, spec: &str) -> Result<Rank> {
     let mut rank = base;
     for part in spec.split(',') {
@@ -252,6 +269,7 @@ pub fn rank_with(base: Rank, spec: &str) -> Result<Rank> {
             "replaced" => rank.replaced = exponent,
             "hours" => rank.hours = exponent,
             "radius" => rank.radius = exponent,
+            "idle" => rank.idle = exponent,
             _ => bail!("{key:?} is not an exponent of the score"),
         }
     }
@@ -426,6 +444,28 @@ pub fn render(
             kept.rest().map_or("-".to_string(), |s| format!("{s:.2}")),
         );
     }
+    // A pull request the snapshot doesn't know counts as open, which is
+    // wrong if it was merged or closed: a snapshot older than the orders
+    // misses those opened and closed in between.
+    let mut unknown: Vec<u64> = days
+        .iter()
+        .flat_map(|day| day.rows.iter().map(|row| row.number))
+        .filter(|number| !outcomes.contains_key(number))
+        .collect();
+    unknown.sort_unstable();
+    unknown.dedup();
+    if !unknown.is_empty() {
+        let _ = writeln!(
+            out,
+            "  {} the snapshot doesn't know, counted as open: {}",
+            counted(unknown.len(), "listed pull request"),
+            unknown
+                .iter()
+                .map(|n| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
 
     // Where each merged pull request stood, by the day it merged.
     let mut merged: Vec<(Timestamp, u64)> = outcomes
@@ -540,6 +580,10 @@ careful,1,40,2026-12-15T00:00:00Z,no,no,high,no,,1,1,4.00,160,0,2,,1.5
         assert_eq!(rows[4].lane, Lane::Careful);
         assert_eq!(rows[4].replaced, 2);
         assert_eq!(rows[4].hours, 4.0);
+        // Without the column, idle days count to the latest activity in
+        // the order, #35's.
+        assert_eq!(rows[0].idle_days, 24.0);
+        assert_eq!(rows[3].idle_days, 0.0);
 
         let with_radius: String = ORDER
             .lines()
@@ -555,6 +599,12 @@ careful,1,40,2026-12-15T00:00:00Z,no,no,high,no,,1,1,4.00,160,0,2,,1.5
         let rows = super::rows(&with_radius).unwrap();
         assert_eq!(rows[0].radius, 7);
         assert_eq!(rows[1].radius, 7);
+        let with_idle = with_radius
+            .replacen(",radius\n", ",radius,idle_days\n", 1)
+            .replace(",7\n", ",7,1.5\n");
+        let rows = super::rows(&with_idle).unwrap();
+        assert_eq!(rows[0].idle_days, 1.5);
+        assert_eq!(rows[3].idle_days, 1.5);
 
         assert!(super::rows("").is_err());
         assert!(super::rows("lane,place\nfast,1,2\n").is_err());
@@ -618,6 +668,11 @@ careful,1,40,2026-12-15T00:00:00Z,no,no,high,no,,1,1,4.00,160,0,2,,1.5
         let flat = rank_with(plain, "votes=0, hours=0").unwrap();
         let rankings = super::rankings(&rows, &[("flat".into(), flat)]);
         assert_eq!(rankings[5].numbers, [20, 10, 30, 35, 40]);
+        // With only idle days, #20 (5 days quiet) comes before #30 (15)
+        // and #10 (24).
+        let idle = rank_with(plain, "votes=0,conflicts=0,hours=0,idle=1").unwrap();
+        let rankings = super::rankings(&rows, &[("idle".into(), idle)]);
+        assert_eq!(rankings[5].numbers, [20, 30, 10, 35, 40]);
     }
 
     #[test]
@@ -627,10 +682,11 @@ careful,1,40,2026-12-15T00:00:00Z,no,no,high,no,,1,1,4.00,160,0,2,,1.5
             fixes_first: Some(Severity::Breaks),
             ..Rank::default()
         };
-        let rank = rank_with(base, "hours=0.5,radius=1").unwrap();
+        let rank = rank_with(base, "hours=0.5,radius=1,idle=2").unwrap();
         assert_eq!(rank.votes, 2.0);
         assert_eq!(rank.hours, 0.5);
         assert_eq!(rank.radius, 1.0);
+        assert_eq!(rank.idle, 2.0);
         assert_eq!(rank.fixes_first, Some(Severity::Breaks));
         assert_eq!(
             rank_with(base, "fixes_first=none").unwrap().fixes_first,
@@ -715,6 +771,9 @@ careful,1,40,2026-12-15T00:00:00Z,no,no,high,no,,1,1,4.00,160,0,2,,1.5
             "o/r: 2 orders kept, 2026-12-29 to 2026-12-30; outcomes as of 2026-12-30 12:00 UTC\n"
         ));
         assert!(text.contains("  2026-12-29: 5 listed; 2 since merged, 1 closed;"));
+        assert!(text.contains(
+            "  2 listed pull requests the snapshot doesn't know, counted as open: #20 #35\n"
+        ));
         assert!(
             text.contains(
                 "  #10 merged 2026-12-30: 2026-12-29 fast 1 of 4, 2026-12-30 fast 1 of 4\n"

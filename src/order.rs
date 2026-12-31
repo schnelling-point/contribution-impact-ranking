@@ -33,6 +33,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::config::Rank;
@@ -108,6 +109,14 @@ pub struct Candidate {
     pub fix: Option<Severity>,
     /// The size of its blast radius, over every kind of end point.
     pub radius: usize,
+    /// The days since its last activity, as of the snapshot (see
+    /// [`idle_days`]).
+    pub idle_days: f64,
+}
+
+/// The days from `updated_at` to `as_of`, at least 0.
+pub fn idle_days(updated_at: Timestamp, as_of: Timestamp) -> f64 {
+    (as_of.as_second() - updated_at.as_second()).max(0) as f64 / 86_400.0
 }
 
 /// A change's score: `(1 + votes)^a x (1 + conflicts)^b x (1 +
@@ -127,10 +136,12 @@ impl Candidate {
         self.fix.is_some_and(|severity| rank.first(severity))
     }
 
-    /// Its score: [`score`], multiplied for a fix that comes first by its
-    /// severity's weight and by `(1 + radius)^r` (see [`Rank::fix_factor`]).
+    /// Its score: [`score`] divided by `(1 + idle days)^idle`, and
+    /// multiplied for a fix that comes first by its severity's weight and
+    /// by `(1 + radius)^r` (see [`Rank::fix_factor`]).
     pub fn score(&self, rank: &Rank) -> f64 {
-        let score = score(self.votes, self.conflicts, self.replaced, self.hours, rank);
+        let score = score(self.votes, self.conflicts, self.replaced, self.hours, rank)
+            / (1.0 + self.idle_days.max(0.0)).powf(rank.idle);
         match self.fix {
             Some(severity) if rank.first(severity) => {
                 score * rank.fix_factor(severity, self.radius)
@@ -263,6 +274,7 @@ mod tests {
             cluster: None,
             fix: None,
             radius: 0,
+            idle_days: 0.0,
         }
     }
 
@@ -424,6 +436,34 @@ mod tests {
         top.bases = vec![2];
         let order = standard(&[member(1), middle, top, member(4), candidate(5, 0, 0.5)]);
         assert_eq!(order, [1, 4, 2, 3, 5]);
+    }
+
+    #[test]
+    fn idle_days_lower_the_score_only_with_their_exponent() {
+        let quiet = Candidate {
+            idle_days: 9.0,
+            ..candidate(1, 0, 1.0)
+        };
+        let busy = candidate(2, 0, 1.0);
+        assert_eq!(standard(&[quiet.clone(), busy.clone()]), [1, 2]);
+        let rank = Rank {
+            idle: 1.0,
+            ..Rank::default()
+        };
+        assert_eq!(quiet.score(&rank), 0.1);
+        assert_eq!(
+            super::review_order(&[quiet, busy], &rank).remove(&Lane::Standard),
+            Some(vec![2, 1])
+        );
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        assert_eq!(
+            idle_days(at("2026-12-29T00:00:00Z"), at("2026-12-30T12:00:00Z")),
+            1.5
+        );
+        assert_eq!(
+            idle_days(at("2026-12-31T00:00:00Z"), at("2026-12-30T00:00:00Z")),
+            0.0
+        );
     }
 
     /// Fixes first: wrong results and breaks count, error handling doesn't.

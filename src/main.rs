@@ -396,7 +396,7 @@ enum Command {
         history: PathBuf,
         /// Other exponents to score the kept rows with, as
         /// `votes=2,hours=0.5` (keys: votes, conflicts, replaced, hours,
-        /// radius, fixes_first), starting from the target's [rank].
+        /// radius, idle, fixes_first), starting from the target's [rank].
         /// Repeatable.
         #[arg(long = "rank")]
         ranks: Vec<String>,

@@ -397,6 +397,12 @@ pub struct Rank {
     /// reaches, over every kind. 0 leaves the factor out.
     #[serde(default)]
     pub radius: f64,
+    /// The exponent for the days since its last activity, as of the
+    /// snapshot: the score is divided by `(1 + days)^idle`, so a pull
+    /// request someone is working on comes before one that has gone
+    /// quiet. 0 leaves the factor out.
+    #[serde(default)]
+    pub idle: f64,
     /// What each severity multiplies the score of a fix that comes first
     /// by.
     #[serde(default)]
@@ -430,6 +436,7 @@ impl Default for Rank {
             hours: 1.0,
             fixes_first: None,
             radius: 0.0,
+            idle: 0.0,
             severity: Weights::default(),
         }
     }
@@ -1061,6 +1068,7 @@ impl Config {
             hours,
             fixes_first,
             radius,
+            idle,
             severity,
         } = self.rank;
         for (name, exponent) in [
@@ -1069,6 +1077,7 @@ impl Config {
             ("replaced", replaced),
             ("hours", hours),
             ("radius", radius),
+            ("idle", idle),
         ] {
             if !(0.0..=10.0).contains(&exponent) {
                 problems.push(problem(format!("rank.{name}"), "must be from 0 to 10"));
@@ -1898,6 +1907,7 @@ mod tests {
             hardware = [\"M2 Max\", \" - \"]
             [rank]
             radius = 11
+            idle = -1
             [rank.severity]
             wrong-results = 0"
         ))
@@ -1906,6 +1916,7 @@ mod tests {
             locations(&problems),
             [
                 "rank.radius",
+                "rank.idle",
                 "rank.severity.wrong-results",
                 "fixes.outside[0]",
                 "fixes.title_not",

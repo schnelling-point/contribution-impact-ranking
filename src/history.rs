@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::checks;
-use crate::order::Lane;
+use crate::order::{self, Lane};
 use crate::report::Report;
 
 /// Returns one day's row of counts, as (column, value) pairs.
@@ -66,6 +66,7 @@ pub const ORDER_COLUMNS: &[&str] = &[
     "conflicts",
     "replaced",
     "radius",
+    "idle_days",
     "checks",
     "score",
 ];
@@ -78,12 +79,13 @@ pub const ORDER_COLUMNS: &[&str] = &[
 /// checks are separated by spaces. Review hours and the score are kept
 /// with their full precision, so that the rows can be scored again with
 /// other weights (see [`crate::outcomes`]); the orders of 2026-12-29 and
-/// 2026-12-30 have the hours rounded to two decimals. Fails as [`counts`]
-/// does when the snapshot has no date.
+/// 2026-12-30 have the hours rounded to two decimals, and orders before
+/// 2026-12-31 have no idle days. Fails as [`counts`] does when the
+/// snapshot has no date.
 pub fn order(report: &Report) -> Result<String> {
-    if report.synced_at.is_none() {
+    let Some(synced_at) = report.synced_at else {
         bail!("the snapshot has never been updated; run `snapshot` first");
-    }
+    };
     let mut out = ORDER_COLUMNS.join(",");
     out.push('\n');
     let flag = |on: bool| if on { "yes" } else { "no" };
@@ -95,7 +97,7 @@ pub fn order(report: &Report) -> Result<String> {
             let checks: Vec<&str> = change.checks.iter().map(|c| c.name()).collect();
             let _ = writeln!(
                 out,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 lane.name(),
                 change.rank,
                 change.number,
@@ -112,6 +114,7 @@ pub fn order(report: &Report) -> Result<String> {
                 change.conflicts.len(),
                 change.replaced,
                 change.radius(),
+                order::idle_days(change.updated_at, synced_at),
                 checks.join(" "),
                 change.score,
             );
