@@ -458,7 +458,7 @@ fn issues_with_no_fix_are_listed_most_wanted_first() {
     let mut lines = csv.split("\r\n");
     let header = fields(lines.next().unwrap());
     assert_eq!(&header[..3], ["number", "title", "url"]);
-    assert_eq!(header.len(), 17);
+    assert_eq!(header.len(), 19);
     let from_csv: Vec<Vec<String>> = lines.filter(|l| !l.is_empty()).map(fields).collect();
     assert!(from_csv.iter().all(|row| row.len() == header.len()));
     let csv_numbers: Vec<&str> = from_csv.iter().map(|row| row[0].as_str()).collect();
@@ -663,6 +663,8 @@ fn a_quiet_issue_with_no_thumbs_up_that_is_a_question_may_close() {
             "749",
             "yes",
             "quiet for 2 years, a question, no thumbs-up or comments",
+            "",
+            "",
             "",
             "",
         ]
@@ -4898,11 +4900,11 @@ fn every_format_shows_a_fix_and_what_its_description_says() {
     let mut lines = csv.lines();
     assert!(lines.next().unwrap().ends_with(
         "fix_severity,fix_severity_from,claimed_speed,claimed_slower,claimed_unchanged,\
-         claimed_hardware,claimed_benchmark,claimed_tests,line,gist"
+         claimed_hardware,claimed_benchmark,claimed_tests,tag,line,gist,summary"
     ));
     let row = lines.find(|line| line.contains(",3526,")).unwrap();
     assert!(
-        row.ends_with(",wrong-results,title,,no,no,,yes,yes,,"),
+        row.ends_with(",wrong-results,title,,no,no,,yes,yes,,,,"),
         "{row}"
     );
 

@@ -1,6 +1,8 @@
 //! The written rungs of an item's zoom ladder: what a change does or what
-//! an issue reports as a headline (`line`) that stands in for the title,
-//! and as a sentence (`gist`), written once by a model and kept in a file
+//! an issue reports as a few words (`tag`), as a headline (`line`) that
+//! stands in for the title, as a sentence (`gist`) and as a few sentences
+//! (`summary`), each growing out of the one before, written once by a
+//! model and kept in a file
 //! beside the history (`ladders/<owner>-<name>.jsonl`). The page shows an
 //! item at any grain by morphing between its rungs; see
 //! `docs/semantic-zoom.md`.
@@ -8,8 +10,9 @@
 //! These rungs are the project's one use of a model, and they are
 //! optional: the page works without them. Each record names the model that
 //! wrote it, and an item is asked again only when its text or the prompt
-//! changed. The line is written in the words of the title and the gist in
-//! the words of the line where they fit, and how far that held is measured
+//! changed. The line is written in the words of the title, the tag from
+//! the line's words, the gist in the line's and the summary in the gist's,
+//! and how far that held is measured
 //! with the `semantic-zoom` crate and kept with the record; a rung outside
 //! its size band is asked for once more.
 //! The model is reached through the `llm-labeling` runner (`claude -p`, the
@@ -30,14 +33,16 @@ use sha2::{Digest, Sha256};
 use crate::model::{Item, ItemKind, ItemState};
 
 /// Changes when the instructions change, so that every item is asked again.
-pub const PROMPT_VERSION: &str = "ladder-v5";
+pub const PROMPT_VERSION: &str = "ladder-v6";
 
 /// Bands. A rung outside its band is asked for again; the bands are wider
 /// than what the model is asked for, so that a text a few words over is
 /// kept rather than churned.
+const TAG_WORDS: (usize, usize) = (1, 5);
 const LINE_WORDS: usize = 12;
 const LINE_CHARS: usize = 80;
 const GIST_WORDS: (usize, usize) = (8, 24);
+const SUMMARY_WORDS: (usize, usize) = (24, 90);
 
 /// A description longer than this is cut before it is sent; the model is
 /// told where.
@@ -58,12 +63,21 @@ pub struct Record {
     pub model: String,
     /// RFC 3339, UTC.
     pub generated_at: String,
+    /// Two to four of the line's words, in its order, naming the item's
+    /// subject. Empty in a record from before the rung.
+    #[serde(default)]
+    pub tag: String,
     /// A headline that stands in for the title: at most ten words, in the
     /// same shape for every item.
     pub line: String,
     /// One sentence that extends the line: what and why, or what and on
     /// what setup.
     pub gist: String,
+    /// Two to four sentences, the first the gist: how, on what setup, with
+    /// what numbers, and what is left open. Empty in a record from before
+    /// the rung.
+    #[serde(default)]
+    pub summary: String,
     pub coverage: Coverage,
     /// Why a record was kept although a check failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,8 +93,14 @@ pub struct Coverage {
     /// by people and the line is written freely. A low value marks a line
     /// that says something the title does not.
     pub title: f64,
+    /// The tag into the line. Measured, not required.
+    #[serde(default)]
+    pub tag: f64,
     /// The line into the gist. Measured, not required.
     pub line: f64,
+    /// The gist into the summary. Measured, not required.
+    #[serde(default)]
+    pub summary: f64,
 }
 
 /// The records of one target, by item number.
@@ -199,7 +219,11 @@ pub fn system(about: Option<&str>) -> String {
          accounts, and do not remark on how the description was written. Use the item's own \
          terms: functions, models, backends, hardware, numbers. Plain prose: no Markdown, no \
          lists, no quotation marks around code. ASCII only: x for a times sign, - for a dash, us \
-         for microseconds, ^2 for squared, and plain quotes. Return JSON with two fields. line: a headline of \
+         for microseconds, ^2 for squared, and plain quotes. Return JSON with four fields, each \
+         growing out of the one before. tag: 2 to 4 words naming the item's subject, its most \
+         specific terms (a model, a function, a backend, a format), taken from the line in the \
+         line's order, so that the line grows out of the tag; no verb, unless the line has no \
+         other subject. line: a headline of \
          at most 10 words and about 60 characters that stands in for the title in a list, so \
          write every line in the same shape: for a pull request, or an issue that asks for \
          something, an imperative verb first (Add, Fix, Use, Allow) and then the thing; for an \
@@ -208,7 +232,10 @@ pub fn system(about: Option<&str>) -> String {
          framing such as the kind of item, \"Model request\" or \"Dependabot\", and claims of \
          quality. gist: 12 to 20 words, one sentence that grows out of the line: it keeps the \
          line's words in their order and adds the why, the setup or the number the line could \
-         not carry, so that the line is still readable inside it."
+         not carry, so that the line is still readable inside it. summary: 2 to 4 sentences, 30 \
+         to 70 words: the gist word for word as the first sentence, then what a reviewer would \
+         want next: how it is done or how it fails, on what setup, the numbers the item gives, \
+         and the follow-up work it names. Say nothing about what the description leaves out."
     )
 }
 
@@ -216,8 +243,13 @@ pub fn system(about: Option<&str>) -> String {
 pub fn schema() -> Value {
     json!({
         "type": "object",
-        "properties": {"line": {"type": "string"}, "gist": {"type": "string"}},
-        "required": ["line", "gist"],
+        "properties": {
+            "tag": {"type": "string"},
+            "line": {"type": "string"},
+            "gist": {"type": "string"},
+            "summary": {"type": "string"}
+        },
+        "required": ["tag", "line", "gist", "summary"],
         "additionalProperties": false
     })
 }
@@ -429,12 +461,35 @@ pub struct Check {
     pub problems: Vec<String>,
 }
 
-/// Checks the two rungs' size bands, and measures how the title sits in
-/// the line and the line in the gist.
-pub fn check(title: &str, line: &str, gist: &str) -> Check {
+/// The rungs of an answer, in order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rungs<'a> {
+    pub tag: &'a str,
+    pub line: &'a str,
+    pub gist: &'a str,
+    pub summary: &'a str,
+}
+
+/// Checks the rungs' size bands, and measures how the title sits in the
+/// line and each rung in the next.
+pub fn check(title: &str, rungs: Rungs) -> Check {
+    let Rungs {
+        tag,
+        line,
+        gist,
+        summary,
+    } = rungs;
     let mut problems = Vec::new();
+    let tag_words = semantic_zoom::words(tag);
     let line_words = semantic_zoom::words(line);
     let gist_words = semantic_zoom::words(gist);
+    let summary_words = semantic_zoom::words(summary);
+    if !(TAG_WORDS.0..=TAG_WORDS.1).contains(&tag_words.len()) {
+        problems.push(format!(
+            "the tag has {} words; it should have 2 to 4",
+            tag_words.len()
+        ));
+    }
     if line_words.is_empty() || line_words.len() > LINE_WORDS {
         problems.push(format!(
             "the line has {} words; it should have at most 10",
@@ -452,9 +507,17 @@ pub fn check(title: &str, line: &str, gist: &str) -> Check {
             gist_words.len()
         ));
     }
+    if !(SUMMARY_WORDS.0..=SUMMARY_WORDS.1).contains(&summary_words.len()) {
+        problems.push(format!(
+            "the summary has {} words; it should have 30 to 70",
+            summary_words.len()
+        ));
+    }
     // The records are committed as ASCII, like the fixtures; a model
     // copies signs from the item's text otherwise.
-    let odd: BTreeSet<char> = (line.chars().chain(gist.chars()))
+    let odd: BTreeSet<char> = [tag, line, gist, summary]
+        .iter()
+        .flat_map(|text| text.chars())
         .filter(|c| !c.is_ascii())
         .collect();
     if !odd.is_empty() {
@@ -470,7 +533,9 @@ pub fn check(title: &str, line: &str, gist: &str) -> Check {
     Check {
         coverage: Coverage {
             title: semantic_zoom::align(title, line).coverage,
+            tag: semantic_zoom::align_words(&tag_words, &line_words).coverage,
             line: semantic_zoom::align_words(&line_words, &gist_words).coverage,
+            summary: semantic_zoom::align_words(&gist_words, &summary_words).coverage,
         },
         problems,
     }
@@ -616,20 +681,12 @@ pub fn run(
     let mut recorded: BTreeSet<String> = BTreeSet::new();
     for (k, (value, check)) in best {
         let item = by_key[&k];
-        let line = value["line"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let gist = value["gist"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        let rung = |name: &str| value[name].as_str().unwrap_or_default().trim().to_string();
+        let (tag, line, gist, summary) = (rung("tag"), rung("line"), rung("gist"), rung("summary"));
         // An empty rung is never recorded: the page would show nothing
         // where it shows the title without a record.
-        if line.is_empty() || gist.is_empty() {
-            failed.insert(k, "the answer has an empty line or gist".to_string());
+        if [&tag, &line, &gist, &summary].iter().any(|r| r.is_empty()) {
+            failed.insert(k, "the answer has an empty rung".to_string());
             continue;
         }
         let note = (!check.problems.is_empty()).then(|| check.problems.join("; "));
@@ -645,8 +702,10 @@ pub fn run(
                 prompt: PROMPT_VERSION.to_string(),
                 model: generator.model().to_string(),
                 generated_at: now.clone(),
+                tag,
                 line,
                 gist,
+                summary,
                 coverage: check.coverage,
                 note,
             },
@@ -693,21 +752,35 @@ fn key(item: &Item) -> String {
     )
 }
 
-/// An answer as an object with both rungs, checked against the item.
+/// An answer as an object with every rung, checked against the item.
 fn checked(item: &Item, outcome: Result<Value, String>) -> Result<(Value, Check), String> {
     let value = outcome?;
-    let (Some(line), Some(gist)) = (value["line"].as_str(), value["gist"].as_str()) else {
-        return Err("the answer lacks a line or a gist".to_string());
+    let (Some(tag), Some(line), Some(gist), Some(summary)) = (
+        value["tag"].as_str(),
+        value["line"].as_str(),
+        value["gist"].as_str(),
+        value["summary"].as_str(),
+    ) else {
+        return Err("the answer lacks a rung".to_string());
     };
-    let check = check(&item.title, line.trim(), gist.trim());
+    let rungs = Rungs {
+        tag: tag.trim(),
+        line: line.trim(),
+        gist: gist.trim(),
+        summary: summary.trim(),
+    };
+    let check = check(&item.title, rungs);
     Ok((value, check))
 }
 
 /// Whether `a` is the better of two checked answers: fewer problems, then
-/// more of the line anchored in the gist, then more of the title in the
+/// more of each rung anchored in the next, then more of the title in the
 /// line.
 fn better(a: &Check, b: &Check) -> bool {
-    let key = |c: &Check| (c.problems.len(), -c.coverage.line, -c.coverage.title);
+    let key = |c: &Check| {
+        let nested = c.coverage.tag + c.coverage.line + c.coverage.summary;
+        (c.problems.len(), -nested, -c.coverage.title)
+    };
     key(a) < key(b)
 }
 
@@ -734,14 +807,16 @@ pub fn table(items: &[Item], ladders: &Ladders) -> String {
     let mut current = 0;
     let mut stale = 0;
     let mut missing = 0;
-    let mut pairs: [Vec<f64>; 2] = Default::default();
+    let mut pairs: [Vec<f64>; 4] = Default::default();
     let mut noted = 0;
     for item in &open {
         match (ladders.current(item), ladders.records.get(&item.number)) {
             (Some(record), _) => {
                 current += 1;
                 pairs[0].push(record.coverage.title);
-                pairs[1].push(record.coverage.line);
+                pairs[1].push(record.coverage.tag);
+                pairs[2].push(record.coverage.line);
+                pairs[3].push(record.coverage.summary);
                 noted += record.note.is_some() as usize;
             }
             (None, Some(_)) => stale += 1,
@@ -752,7 +827,12 @@ pub fn table(items: &[Item], ladders: &Ladders) -> String {
         "open items {}: current {current}, stale {stale}, missing {missing}; records with a note {noted}\n",
         open.len()
     );
-    let names = ["title into line", "line into gist"];
+    let names = [
+        "title into line",
+        "tag into line",
+        "line into gist",
+        "gist into summary",
+    ];
     for (name, values) in names.iter().zip(pairs.iter_mut()) {
         values.sort_by(f64::total_cmp);
         let q = |p: f64| -> String {
@@ -877,9 +957,26 @@ mod tests {
     const GIST: &str = "Adds a backward pass to the fused layer_norm, which used apply_op3_no_bwd, \
         so loss.backward() silently returned no gradient.";
     const LINE: &str = "Add a backward pass to the fused layer_norm";
+    const TAG: &str = "fused layer_norm";
+    /// What a summary adds to its gist in these tests.
+    const MORE: &str = "The pass is a custom op with a kernel on CPU and CUDA, and a test \
+        compares its gradients with the unfused layer norm's to 1e-5. Metal is left for later.";
+
+    fn summary(gist: &str) -> String {
+        format!("{gist} {MORE}")
+    }
+
+    fn rungs<'a>(line: &'a str, gist: &'a str, summary: &'a str) -> Rungs<'a> {
+        Rungs {
+            tag: TAG,
+            line,
+            gist,
+            summary,
+        }
+    }
 
     fn answer(line: &str, gist: &str) -> Value {
-        json!({"line": line, "gist": gist})
+        json!({"tag": TAG, "line": line, "gist": gist, "summary": summary(gist)})
     }
 
     #[test]
@@ -900,25 +997,46 @@ mod tests {
     }
 
     #[test]
-    fn check_measures_both_pairs_and_passes_texts_in_band() {
-        let c = check("Add backward pass to fused layer_norm", LINE, GIST);
+    fn check_measures_every_pair_and_passes_texts_in_band() {
+        let full = summary(GIST);
+        let c = check(
+            "Add backward pass to fused layer_norm",
+            rungs(LINE, GIST, &full),
+        );
         assert!(c.problems.is_empty(), "{:?}", c.problems);
         assert_eq!(c.coverage.title, 1.0);
+        assert_eq!(c.coverage.tag, 1.0);
         // "Add" in the line against "Adds" in the gist: no stemming.
         assert!((c.coverage.line - 0.8).abs() < 1e-12, "{}", c.coverage.line);
+        assert_eq!(c.coverage.summary, 1.0);
     }
 
     #[test]
     fn check_names_the_bands() {
         let long_line = "one two three four five six seven eight nine ten eleven twelve thirteen";
-        let c = check("t", long_line, "too short");
+        let full = summary(GIST);
+        let c = check("t", rungs(long_line, "too short", &full));
         assert_eq!(c.problems.len(), 2, "{:?}", c.problems);
         assert!(c.problems[0].contains("line has 13 words"));
         assert!(c.problems[1].contains("gist has 2 words"));
         let wide = "supercalifragilisticexpialidocious ".repeat(3);
-        let c = check("t", wide.trim(), GIST);
+        let c = check("t", rungs(wide.trim(), GIST, &full));
         assert_eq!(c.problems.len(), 1, "{:?}", c.problems);
         assert!(c.problems[0].contains("characters"), "{:?}", c.problems);
+        let c = check(
+            "t",
+            Rungs {
+                tag: "one two three four five six",
+                ..rungs(LINE, GIST, GIST)
+            },
+        );
+        assert_eq!(c.problems.len(), 2, "{:?}", c.problems);
+        assert!(c.problems[0].contains("tag has 6 words"));
+        assert!(
+            c.problems[1].starts_with("the summary has") && c.problems[1].ends_with("30 to 70"),
+            "{:?}",
+            c.problems
+        );
     }
 
     #[test]
@@ -1079,11 +1197,15 @@ mod tests {
                 prompt: PROMPT_VERSION.into(),
                 model: "opus".into(),
                 generated_at: "2026-01-01T00:00:00Z".into(),
+                tag: TAG.into(),
                 line: LINE.into(),
                 gist: GIST.into(),
+                summary: summary(GIST),
                 coverage: Coverage {
                     title: 1.0,
+                    tag: 1.0,
                     line: 1.0,
+                    summary: 1.0,
                 },
                 note: None,
             },
@@ -1126,11 +1248,15 @@ mod tests {
                 prompt: PROMPT_VERSION.into(),
                 model: "opus".into(),
                 generated_at: "2026-01-01T00:00:00Z".into(),
+                tag: "t".into(),
                 line: "l".into(),
                 gist: "g".into(),
+                summary: "s".into(),
                 coverage: Coverage {
                     title: 0.5,
+                    tag: 1.0,
                     line: 1.0,
+                    summary: 1.0,
                 },
                 note: None,
             },
@@ -1140,6 +1266,18 @@ mod tests {
         assert_eq!(text.lines().count(), 1);
         assert!(!text.contains("note"));
         assert_eq!(Ladders::load(&path).unwrap(), ladders);
+        // A record from before the tag and the summary reads with them
+        // empty.
+        let old = text
+            .replace(r#""tag":"t","#, "")
+            .replace(r#","summary":"s""#, "")
+            .replace(r#""tag":1.0,"#, "")
+            .replace(r#","summary":1.0"#, "");
+        assert!(!old.contains("summary") && !old.contains("tag"), "{old}");
+        std::fs::write(&path, old).unwrap();
+        let record = &Ladders::load(&path).unwrap().records[&3];
+        assert_eq!((record.tag.as_str(), record.summary.as_str()), ("", ""));
+        assert_eq!(record.coverage.tag, 0.0);
     }
 
     #[test]
