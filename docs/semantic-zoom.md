@@ -180,34 +180,58 @@ Input, all driving one zoom value shared by every list:
 |---|---|
 | Ctrl + wheel, which is a trackpad pinch | deltaY to a change in `z` |
 | Two-finger pinch on touch | the distance ratio to a change in `z` |
-| `-` and `=` | the previous or next integer |
+| `-` and `=` | the previous or next level, from a stop between levels too |
+| `,` and `.` | a quarter of a level down or up |
+| `Esc` | stops a running zoom where it is |
 | A Zoom box in the bar | the integer levels by name, for discoverability and for assistive technology |
-| `#z=3` in the URL | the level, kept like the tab and the topic |
+| `#z=3` in the URL | `z`, kept like the tab and the topic; `#z=1.5` stops between the levels |
 
-On release `z` settles to the nearest integer with a short spring, unless
-the gesture's speed carries it over. The row under the pointer keeps its
-place on the screen while the list grows or shrinks around it.
+On release `z` stops where it is, unless the gesture's speed carries it
+on to the next level. The row under the pointer keeps its place on the
+screen while the list grows or shrinks around it.
+
+**Steps.** The way from one level to the next is a fixed run of steps
+for each item, and each step ends in a state the item can stop in:
+
+- From the line to the gist, one step per edit, front to back. An edit
+  is a run of words between two words the texts share: the line's words
+  there leave and the gist's arrive. An edit is split after each arriving
+  word that ends a clause (a comma, semicolon or colon after it), since a
+  gist grows out of its line a clause at a time, and a text stopped there
+  leaves off the clause's comma. Of Candle's 1,086 ladders, 928 differ by
+  one run of about ten words, mostly a trailing clause, so without the
+  split most items would have one step of text. A shared word the texts write
+  differently (a comma after it) changes with the edit that follows it.
+  After the edits, the parts that come with the gist (a pull request's
+  why line, an issue's notes) are a step each.
+- From the gist to the facts, one step per fact, top to bottom: the
+  title as written, then each term of the facts list (place, score,
+  size, and so on) with what it says.
+
+Between two levels, at fraction `t`, an item with `n` steps stands
+`t x n` steps along: the steps before are done, the one it is in is
+playing, the rest wait. When `z` stops, each item rounds to a whole step,
+so every item on the page shows one of its states, never a word half
+there or a fact half open. The same `z` gives each item its own number
+of steps done, as items have different numbers of edits.
 
 The morph, for one row and one pair:
 
-1. Lay out the lower rung and the upper rung in place, at the block's
-   width, and record each word's box. Measure once per rung per width,
-   lazily, for the rows in the viewport and a margin; measure again when
-   the width changed.
-2. At fraction `t`, each anchored word moves from its lower box to its
-   upper box; an arriving word sits at its upper box with its opacity
-   rising from 0; a departing word fades at its lower box. An anchor whose
-   two boxes are more than two lines apart fades out and in instead of
-   flying.
-3. The block keeps the lower text as an invisible placeholder and grows
-   by a spacer to the upper text's extra height, so the list reflows
-   under the finger; the parts around the rung (the why line, an issue's
-   notes, the details) clip to a fraction of their height.
+1. The rung becomes one box per word of the two texts merged in order,
+   each holding the space after it, and each box's full width is
+   measured once, for the rows in the viewport and a margin.
+2. Within an edit's step, an arriving word first opens its room, unseen,
+   so the shared words around it move apart to their places, then fades
+   in; a leaving word does the same backwards. The text reflows as the
+   boxes open, so the block lengthens with it and the list reflows under
+   the finger.
+3. A part's step (the why line, a fact) clips it to a fraction of its
+   measured height.
 
-One `transform` and one `opacity` per word, written directly; no CSS
-transitions. Rows outside the viewport swap text at rest. With
-`prefers-reduced-motion`, levels swap without a morph. Without the script,
-the tables show z = 1. Budget: 60 frames a second on a 2019 laptop with 60
+One `max-width` and one `opacity` per word, written directly; no CSS
+transitions. Rows outside the viewport are set when `z` stops. With
+`prefers-reduced-motion`, items step from state to state without a
+morph. Without the script, the tables show z = 1. Budget: 60 frames a second on a 2019 laptop with 60
 drawn review rows and the 558 unclaimed rows, of which only the visible
 ones animate.
 
