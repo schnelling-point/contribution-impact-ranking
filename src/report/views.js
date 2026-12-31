@@ -275,7 +275,7 @@
     const tab = params.get('tab') || 'overview';
     state.tab = TABS.includes(tab) ? tab : 'overview';
     const z = Number(params.get('z'));
-    state.z = z >= Z_MIN && z <= Z_MAX ? Math.round(z) : Z_MIN;
+    state.z = z >= Z_MIN && z <= Z_MAX ? Math.round(z * 100) / 100 : Z_MIN;
     const topic = params.get('topic');
     setTopic(V.topics.some((t) => t.name === topic) ? topic : null, false);
     state.lane = LANES.includes(params.get('lane')) ? params.get('lane') : null;
@@ -310,7 +310,7 @@
     if (state.topic) parts.push('topic=' + encodeURIComponent(state.topic));
     if ((state.tab === 'review' || state.tab === 'together') && state.lane) parts.push('lane=' + state.lane);
     if (state.pr) parts.push('pr=' + state.pr);
-    if (level() !== Z_MIN) parts.push('z=' + level());
+    if (state.z !== Z_MIN) parts.push('z=' + Number(state.z.toFixed(2)));
     if (state.tab !== 'overview' || parts.length) parts.unshift('tab=' + state.tab);
     const hash = parts.length ? '#' + parts.join('&') : location.pathname + location.search;
     history.replaceState(null, '', hash);
@@ -763,6 +763,9 @@
       state.expanded.delete(n);
     }
     facts(tr, n, clamp01(state.z - 2));
+    // Closed between the gist and the facts, the row shows the blocks the
+    // zoom has reached.
+    applyZoom(state.z);
   }
   // The merge plans: every plan is a card in the page. Without a topic the
   // lanes' cards show; with one, the topic's. A card's diagram is drawn
@@ -1761,15 +1764,24 @@
   // The zoom. One value, state.z, from 1 to 3, shared by every list on
   // the page: at 1 an item is its line, at 2 its gist (and, for a pull
   // request, why it is where it is; for an issue, its notes), at 3 its
-  // facts too. Between two levels the lower text grows into the upper:
-  // the words the two share stay, the upper's own words open room between
-  // and around them and fade in, front to back, the lower's own close,
-  // and the text reflows as they do, so the box lengthens with it. Which words are
-  // shared is decided in Rust (the anchors of a Ladder in src/views.rs).
-  // Nothing is generated here. Everything a morph needs to measure is
-  // measured once as it starts, so its frames only write. When the
-  // gesture ends, z settles on an integer. Rows outside the viewport are
-  // left alone while a gesture lasts and set when it settles.
+  // facts too. The way from one level to the next is a fixed run of
+  // steps, and each step ends in a state an item can stop in. From the
+  // line to the gist there is a step for each edit, front to back, where
+  // an edit is a run of words between two the texts share: the line's
+  // words there leave and the gist's arrive. The parts that come with the
+  // gist (the why line, the notes) follow as steps of their own. From the
+  // gist to the facts there is a step for each fact, top to bottom: the
+  // title as written, then each term of the facts list with what it says. Between two levels an item with n steps stands t x n steps
+  // along, and plays its steps in turn: an arriving word opens its room,
+  // so the words around it move apart, then fades in; a leaving word does
+  // the same backwards; the text reflows as they do, so the box lengthens
+  // with it. z can stop anywhere between the levels, and when it stops,
+  // each item rounds to a whole step, so it shows one of its states and
+  // never a word half there. Which words are shared is decided in Rust
+  // (the anchors of a Ladder in src/views.rs). Nothing is generated here.
+  // Everything a morph needs to measure is measured once as it starts, so
+  // its frames only write. Rows outside the viewport are left alone while
+  // z moves and set when it stops.
 
   const Z_MIN = 1, Z_MAX = 3;
   const LEVELS = [[1, 'Lines', 'One line per item (-)'], [2, 'Gists', 'A sentence per item'], [3, 'Facts', 'Every item open (=)']];
@@ -1785,7 +1797,13 @@
   const clamp01 = (t) => Math.min(1, Math.max(0, t));
   const lerp = (a, b, t) => a + (b - a) * t;
   const level = () => Math.round(state.z);
-  const atRest = (z) => Math.abs(z - Math.round(z)) < 0.002;
+  // The level after z in the direction dir, from a stop between levels
+  // too.
+  const nextLevel = (z, dir) => clampZ(dir > 0 ? Math.floor(z + 0.001) + 1 : Math.ceil(z - 0.001) - 1);
+  // What the , and . keys move z by.
+  const QUARTER = 0.25;
+  // Whether z is moving: a gesture lasts or an animation runs.
+  let moving = false;
 
   // A rung's ladder: a pull request's from its data, an issue's from the
   // issue ladders. Without one the title stands at every level, and only
@@ -1796,8 +1814,9 @@
     return null;
   }
   // What the zoom keeps of a rung element: its two texts, their words
-  // merged in order, and its title as written; while it morphs, a box for
-  // each word and each box's full width.
+  // merged in order, how many edits lead from one to the other, and its
+  // title as written; while it morphs, a box for each word, each box's
+  // full width, and how many edits along it stands.
   const known = new WeakMap();
   function rungOf(el) {
     let m = known.get(el);
@@ -1809,9 +1828,45 @@
     // A title marked as standing in for an unwritten line is itself the
     // title as written; its tooltip is the reason, not a title.
     const title = el.dataset.unwritten ? lower : el.title || lower;
-    m = { lower, upper, words: merged(lower, upper, anchors), title, flight: null };
+    const words = merged(lower, upper, anchors);
+    m = { lower, upper, words, edits: editsOf(words), title, flight: null };
     known.set(el, m);
     return m;
+  }
+  // Numbers the edits in a merged run of words, front to back, as `edit`
+  // on each word that leaves or arrives: the words between two kept ones
+  // are one edit, split after each arriving word that ends a clause (a
+  // comma, a semicolon or a colon after it), since a gist grows out of
+  // its line a clause at a time. A kept word the two texts write
+  // differently (a comma after it) changes with the edit that follows it,
+  // or with the last. Returns how many edits there are; texts that differ
+  // only in such a word have one.
+  function editsOf(words) {
+    let n = 0;
+    words.forEach((w, k) => {
+      if (w.kind === 'keep') return;
+      const before = words[k - 1];
+      if (!before || before.kind === 'keep' || (before.kind === 'add' && CLAUSE.test(before.text))) n++;
+      w.edit = n - 1;
+    });
+    let after = null;
+    for (let k = words.length - 1; k >= 0; k--) {
+      const w = words[k];
+      if (w.kind !== 'keep') after = w.edit;
+      else if (w.upper !== w.text) w.edit = after != null ? after : Math.max(n - 1, 0);
+    }
+    if (n === 0 && words.some((w) => w.kind === 'keep' && w.upper !== w.text)) n = 1;
+    return n;
+  }
+  const CLAUSE = /[,;:]$/;
+  // The text a rung shows k edits along: the line at 0, the gist at the
+  // last. Stopped after a clause, it doesn't end on the clause's comma.
+  function stageText(m, k) {
+    return m.words
+      .filter((w) => w.kind === 'keep' || (w.kind === 'add') === (w.edit < k))
+      .map((w) => (w.kind === 'keep' && w.upper !== w.text && w.edit < k ? w.upper : w.text))
+      .join(' ')
+      .replace(CLAUSE, '');
   }
   // The two texts as one run of words: a word the anchors pair is kept,
   // one only the lower text has is dropped, and one only the upper has is
@@ -1855,37 +1910,34 @@
     el.parentElement.classList.add('z-wrap');
     m.flight = { boxes, widths: null };
   }
-  // One frame of a rung's morph at fraction t from its lower text to its
-  // upper. An added word first opens its room, unseen, so the kept words
-  // around it move apart to their places in the upper text, then fades
-  // in; the words open and fade in a wave from the front to the back, so
-  // the trailing words, where a gist mostly adds, come last. A dropped
-  // word does the same backwards. A kept word the two texts write
-  // differently (a comma after it) changes halfway.
-  function morph(m, t) {
+  // One frame of a rung's morph, s edits along, played one edit at a
+  // time. An arriving word first opens its room, unseen, so the kept words
+  // around it move apart to their places, then fades in; a leaving word
+  // does the same backwards. A kept word the two texts write differently
+  // changes halfway through its edit.
+  function morph(m, s) {
     const { boxes, widths } = m.flight;
     const last = m.words.length - 1;
     m.words.forEach((w, k) => {
       const box = boxes[k];
       if (w.kind === 'keep') {
-        if (w.upper !== w.text) box.textContent = (t < 0.5 ? w.text : w.upper) + (k < last ? '\u00a0' : '');
+        if (w.upper !== w.text) box.textContent = (s < w.edit + 0.5 ? w.text : w.upper) + (k < last ? '\u00a0' : '');
         return;
       }
-      const f = w.kind === 'add' ? t : 1 - t;
-      const lag = 0.45 * (last ? k / last : 0);
-      const room = clamp01((f - lag) / 0.35);
-      const seen = clamp01((f - lag - 0.25) / 0.3);
+      const done = clamp01(s - w.edit);
+      const f = w.kind === 'add' ? done : 1 - done;
+      const room = clamp01(f / 0.6);
+      const seen = clamp01((f - 0.4) / 0.6);
       box.style.maxWidth = (widths[k] * (1 - Math.pow(1 - room, 2))).toFixed(1) + 'px';
       box.style.opacity = seen.toFixed(3);
     });
   }
-  // A rung at rest, showing one text.
-  function settleRung(el, m, upper) {
-    const text = upper ? m.upper : m.lower;
+  // A rung at rest, k edits along; past the line, its block wraps.
+  function settleRung(el, m, k, wrap) {
+    const text = k <= 0 ? m.lower : k >= m.edits ? m.upper : stageText(m, k);
     if (m.flight || el.textContent !== text) el.textContent = text;
     m.flight = null;
-    const box = el.parentElement;
-    box.classList.toggle('z-wrap', upper);
+    el.parentElement.classList.toggle('z-wrap', wrap);
   }
 
   // The parts around a rung that come and go with the levels: hidden at
@@ -1897,6 +1949,9 @@
     if (!el) return;
     if (t <= 0) {
       el.classList.add('z-hidden');
+      el.classList.remove('z-grow');
+      el.style.height = '';
+      el.style.opacity = '';
       return;
     }
     el.classList.remove('z-hidden');
@@ -1923,8 +1978,9 @@
     return el;
   }
   // A pull request's details: present when its row is open or the zoom
-  // asks for them, and between levels 2 and 3, a fraction of their height.
-  // Returns what grows and by how much, if anything does.
+  // asks for them. Returns the steps the zoom shows them in, each a list
+  // of elements: a block, or one fact of the facts list, its term and
+  // what it says; none for an open row, which shows them all.
   function facts(tr, n, t) {
     const next = tr.nextElementSibling;
     let detail = next && next.classList.contains('detail') ? next : null;
@@ -1932,39 +1988,48 @@
     if (!open && t <= 0) {
       if (detail) detail.remove();
       markOpen(tr, false);
-      return null;
+      return [];
     }
     if (!detail) {
       detail = detailEl(n);
       tr.after(detail);
     }
     markOpen(tr, true);
-    return [detail.querySelector('.z-facts'), open ? 1 : t];
+    const steps = [];
+    for (const block of detail.querySelector('.z-facts').children) {
+      if (block.tagName !== 'DL') steps.push([block]);
+      else for (const el of block.children) {
+        if (el.tagName === 'DT' || !steps.length) steps.push([el]);
+        else steps[steps.length - 1].push(el);
+      }
+    }
+    if (!open) return steps;
+    for (const el of steps.flat()) grow(el, 1);
+    return [];
   }
   function markOpen(tr, open) {
     tr.classList.toggle('open', open);
     tr.querySelector('.expand').setAttribute('aria-expanded', String(open));
   }
-  // The parts around rung `el` at z, and how much of each shows, added
-  // to `out` as [element, fraction]. Creates the parts that come into
-  // being (the details, the title as written) but sets no sizes.
-  function extras(el, m, z, out) {
-    const t1 = clamp01(z - 1), t2 = clamp01(z - 2);
+  // The parts around rung `el` that come with its gist and those that
+  // come with its facts, each in the order they come, at t2 of the way
+  // from the gist to the facts. Creates the parts that come into being
+  // (the details, the title as written) but sets no sizes.
+  function extras(el, m, t2) {
     const box = el.parentElement;
     const tr = el.closest('tr.row');
+    let parts = [[], []];
     if (tr) {
-      out.push([tr.querySelector('.why'), t1]);
-      const f = facts(tr, Number(tr.dataset.n), t2);
-      if (f) out.push(f);
+      parts = [[tr.querySelector('.why')], facts(tr, Number(tr.dataset.n), t2)];
     } else if (box.matches('td.issue')) {
-      out.push([box.querySelector(':scope > small:not(.z-titled)'), t1]);
-      out.push([titled(box, m, t2), t2]);
+      parts = [[box.querySelector(':scope > small:not(.z-titled)')], [titled(box, m, t2)]];
     } else if (box.matches('p')) {
-      out.push([titled(box, m, t2), t2]);
+      parts = [[], [titled(box, m, t2)]];
     } else {
       const li = el.closest('.todo-list li');
-      if (li) out.push([li.querySelector(':scope > small'), t1]);
+      if (li) parts = [[li.querySelector(':scope > small')], []];
     }
+    return parts.map((list) => list.filter(Boolean));
   }
 
   // The current tab's rungs, found once per draw, and during a gesture,
@@ -1975,31 +2040,43 @@
     if (!rungList) rungList = [...document.getElementById(state.tab).querySelectorAll('.rung')];
     return rungList;
   }
-  // Sets every rung in view to z, or at rest every rung of the tab, in
-  // three passes so the page is laid out once: what changes shape, then
-  // what must be measured, then sizes.
+  // Sets every rung in view to z, or when z stops every rung of the tab,
+  // in three passes so the page is laid out once: what changes shape,
+  // then what must be measured, then sizes.
   function applyZoom(z) {
     // A tab the zoom doesn't reach shows its lines as written.
     if (!ZOOMED.includes(state.tab)) return;
     const list = tabRungs();
-    const resting = atRest(z);
+    const resting = !moving || still();
     if (!resting && !inView) {
       inView = new Set(list.filter((el) => {
         const r = el.parentElement.getBoundingClientRect();
         return r.height > 0 && r.bottom > -300 && r.top < innerHeight + 300;
       }));
     }
-    const t1 = clamp01(z - 1);
+    const t1 = clamp01(z - 1), t2 = clamp01(z - 2);
+    // How many of its n steps an item has taken: at rest, a whole number.
+    const along = (t, n) => (resting ? Math.round(t * n) : t * n);
     const rungs = resting ? list : list.filter((el) => inView.has(el));
     const parts = [];
     for (const el of rungs) {
       const m = rungOf(el);
-      if (t1 > 0 && t1 < 1) {
+      const [withGist, withFacts] = extras(el, m, t2);
+      const s1 = along(t1, m.edits + withGist.length);
+      const s2 = along(t2, withFacts.length);
+      if (!resting && s1 > 0 && s1 < m.edits) {
         if (!m.flight) startFlight(el, m);
+        m.flight.s = s1;
       } else {
-        settleRung(el, m, t1 >= 1);
+        settleRung(el, m, Math.min(s1, m.edits), s1 > 0 || t1 >= 1);
       }
-      extras(el, m, z, parts);
+      withGist.forEach((part, i) => parts.push([part, clamp01(s1 - m.edits - i)]));
+      const tr = el.closest('tr.row');
+      // Stopped before the first block, a row's details go.
+      if (resting && s2 === 0 && tr) facts(tr, Number(tr.dataset.n), 0);
+      else withFacts.forEach((step, i) => {
+        for (const part of [].concat(step)) parts.push([part, clamp01(s2 - i)]);
+      });
     }
     const measured = parts.filter(([el, t]) => el && t > 0 && t < 1 && !naturals.has(el));
     for (const [el] of measured) {
@@ -2018,16 +2095,18 @@
     }
     for (const el of rungs) {
       const m = known.get(el);
-      if (m.flight) morph(m, t1);
+      if (m.flight) morph(m, m.flight.s);
     }
     for (const [el, t] of parts) grow(el, t);
     main.dataset.z = String(Math.round(z));
   }
 
   // Input. Ctrl + wheel (a trackpad pinch arrives as one), a two-finger
-  // pinch on touch, the - and = keys and the buttons in the bar all move
-  // z; the hash keeps the level. The row under the pointer, or the first
-  // on screen, keeps its place while the list grows or shrinks around it.
+  // pinch on touch, the keys and the Zoom box in the bar all move z; the
+  // hash keeps it, between levels too. - and = go to the next level, , and
+  // . a quarter of one, and Esc stops a running zoom where it is. The row
+  // under the pointer, or the first on screen, keeps its place while the
+  // list grows or shrinks around it.
   let anchorRow = null, anchorTop = 0;
   // `heading` is the level a running animation ends on.
   let timer = null, anim = null, velocity = 0, heading = null;
@@ -2051,17 +2130,33 @@
     anchor(x, y);
     velocity = z - state.z;
     state.z = clampZ(z);
-    applyZoom(still() ? Math.round(state.z) : state.z);
+    moving = true;
+    applyZoom(state.z);
     keepAnchor();
     clearTimeout(timer);
     timer = setTimeout(settle, 120);
   }
-  // On release z settles on the nearest level, or on the next one in the
+  // On release z stops where it is, or goes on to the next level in the
   // gesture's direction when it was still moving.
   function settle() {
-    const z = state.z;
-    const target = Math.abs(velocity) > 0.05 ? (velocity > 0 ? Math.ceil(z - 0.001) : Math.floor(z + 0.001)) : Math.round(z);
-    animateTo(clampZ(target));
+    if (Math.abs(velocity) > 0.05) animateTo(nextLevel(state.z, velocity));
+    else stop();
+  }
+  // z stops: every rung of the tab is set, each item at a whole step.
+  function stop() {
+    if (anim) cancelAnimationFrame(anim);
+    clearTimeout(timer);
+    anim = null;
+    heading = null;
+    moving = false;
+    state.z = clampZ(Math.round(state.z * 100) / 100);
+    applyZoom(state.z);
+    keepAnchor();
+    anchorRow = null;
+    inView = null;
+    velocity = 0;
+    writeHash();
+    drawZoom();
   }
   function animateTo(target) {
     const from = state.z, dz = target - from, t0 = performance.now();
@@ -2069,25 +2164,21 @@
     if (anim) cancelAnimationFrame(anim);
     clearTimeout(timer);
     heading = target;
+    moving = true;
     // Moving at once and slowing into place, so a step answers straight
     // away and the growth still reads as one motion.
     const ease = (k) => 1 - Math.pow(1 - k, 2);
     const step = (now) => {
       const k = span ? Math.min(1, (now - t0) / span) : 1;
-      state.z = k < 1 ? from + dz * ease(k) : target;
-      applyZoom(state.z);
-      keepAnchor();
-      if (k < 1) {
-        anim = requestAnimationFrame(step);
+      if (k >= 1) {
+        state.z = target;
+        stop();
         return;
       }
-      anim = null;
-      heading = null;
-      anchorRow = null;
-      inView = null;
-      velocity = 0;
-      writeHash();
-      drawZoom();
+      state.z = from + dz * ease(k);
+      applyZoom(state.z);
+      keepAnchor();
+      anim = requestAnimationFrame(step);
     };
     anim = requestAnimationFrame(step);
   }
@@ -2113,8 +2204,8 @@
     // is headed. A trackpad sends small steps, which z follows directly.
     if (Math.abs(dy) >= 40) {
       anchor(e.clientX, e.clientY);
-      const from = anim && heading != null ? heading : level();
-      animateTo(clampZ(from + (dy < 0 ? 1 : -1)));
+      const from = anim && heading != null ? heading : state.z;
+      animateTo(nextLevel(from, dy < 0 ? 1 : -1));
       return;
     }
     zoomTo(state.z - dy / 100, e.clientX, e.clientY);
@@ -2141,8 +2232,12 @@
   document.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target.closest('input, select, textarea, [contenteditable]')) return;
-    if (e.key === '-' || e.key === '_') setZoom(level() - 1);
-    else if (e.key === '=' || e.key === '+') setZoom(level() + 1);
+    const from = anim && heading != null ? heading : state.z;
+    if (e.key === '-' || e.key === '_') setZoom(nextLevel(from, -1));
+    else if (e.key === '=' || e.key === '+') setZoom(nextLevel(from, 1));
+    else if (e.key === ',' || e.key === '<') setZoom(from - QUARTER);
+    else if (e.key === '.' || e.key === '>') setZoom(from + QUARTER);
+    else if (e.key === 'Escape' && anim && ZOOMED.includes(state.tab)) stop();
     else return;
     e.preventDefault();
   });
