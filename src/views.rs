@@ -204,25 +204,28 @@ pub fn script_json(value: &impl Serialize) -> Result<String> {
     Ok(out)
 }
 
-/// An item's written rungs as the zoom needs them: the line, the gist,
-/// and the anchors between them, pairs of word indices (line, gist) of
-/// the words that stay in place when the one morphs into the other (see
+/// An item's written rungs as the zoom needs them: the tag, the line, the
+/// gist and the summary, and for each rung and the next the anchors
+/// between them, pairs of word indices (lower, upper) of the words that
+/// stay in place when the one morphs into the other (see
 /// `semantic_zoom::align`). Words are runs of non-whitespace, as the
 /// script splits them too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ladder {
-    pub line: String,
-    pub gist: String,
-    pub anchors: Vec<(usize, usize)>,
+    pub rungs: [String; 4],
+    pub anchors: [Vec<(usize, usize)>; 3],
 }
 
 impl Ladder {
     fn of(rungs: &Rungs) -> Ladder {
-        Ladder {
-            line: rungs.line.clone(),
-            gist: rungs.gist.clone(),
-            anchors: semantic_zoom::align(&rungs.line, &rungs.gist).anchors,
-        }
+        let rungs = [
+            rungs.tag.clone(),
+            rungs.line.clone(),
+            rungs.gist.clone(),
+            rungs.summary.clone(),
+        ];
+        let anchors = [0, 1, 2].map(|i| semantic_zoom::align(&rungs[i], &rungs[i + 1]).anchors);
+        Ladder { rungs, anchors }
     }
 }
 

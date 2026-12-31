@@ -61,8 +61,10 @@ const COLUMNS: &[&str] = &[
     "claimed_hardware",
     "claimed_benchmark",
     "claimed_tests",
+    "tag",
     "line",
     "gist",
+    "summary",
 ];
 
 pub fn csv(report: &Report) -> String {
@@ -156,12 +158,22 @@ pub fn csv(report: &Report) -> String {
                     change
                         .rungs
                         .as_ref()
+                        .map(|r| r.tag.clone())
+                        .unwrap_or_default(),
+                    change
+                        .rungs
+                        .as_ref()
                         .map(|r| r.line.clone())
                         .unwrap_or_default(),
                     change
                         .rungs
                         .as_ref()
                         .map(|r| r.gist.clone())
+                        .unwrap_or_default(),
+                    change
+                        .rungs
+                        .as_ref()
+                        .map(|r| r.summary.clone())
                         .unwrap_or_default(),
                 ],
             );
@@ -218,8 +230,10 @@ pub fn unclaimed_csv(report: &Report) -> String {
             "quiet_days",
             "question",
             "may_close",
+            "tag",
             "line",
             "gist",
+            "summary",
         ]
         .iter()
         .map(|c| c.to_string()),
@@ -258,12 +272,22 @@ pub fn unclaimed_csv(report: &Report) -> String {
                 issue
                     .rungs
                     .as_ref()
+                    .map(|r| r.tag.clone())
+                    .unwrap_or_default(),
+                issue
+                    .rungs
+                    .as_ref()
                     .map(|r| r.line.clone())
                     .unwrap_or_default(),
                 issue
                     .rungs
                     .as_ref()
                     .map(|r| r.gist.clone())
+                    .unwrap_or_default(),
+                issue
+                    .rungs
+                    .as_ref()
+                    .map(|r| r.summary.clone())
                     .unwrap_or_default(),
             ],
         );

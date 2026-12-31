@@ -386,21 +386,36 @@ pub struct Tally {
     pub unclaimed: usize,
 }
 
-/// An item's written rungs: the line that stands in for its title and the
-/// gist that extends it, written by a model from the item's own text (see
+/// An item's written rungs: the tag that names it, the line that stands
+/// in for its title, the gist that extends the line and the summary that
+/// extends the gist, written by a model from the item's own text (see
 /// `summaries`). Marked as a model's in [`Report::written`]. Absent when
 /// the item has no current record; the page then shows the title.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Rungs {
+    pub tag: String,
     pub line: String,
     pub gist: String,
+    pub summary: String,
 }
 
 impl Rungs {
+    /// A record from before the tag and the summary stands in with its
+    /// line and its gist for them.
     fn of(record: &Record) -> Rungs {
+        let or = |text: &str, instead: &str| {
+            if text.trim().is_empty() {
+                instead
+            } else {
+                text
+            }
+            .to_string()
+        };
         Rungs {
+            tag: or(&record.tag, &record.line),
             line: record.line.clone(),
             gist: record.gist.clone(),
+            summary: or(&record.summary, &record.gist),
         }
     }
 }
@@ -1889,11 +1904,15 @@ mod tests {
             prompt: summaries::PROMPT_VERSION.into(),
             model: "m".into(),
             generated_at: String::new(),
+            tag: String::new(),
             line: line.into(),
             gist: String::new(),
+            summary: String::new(),
             coverage: summaries::Coverage {
                 title: 1.0,
+                tag: 1.0,
                 line: 1.0,
+                summary: 1.0,
             },
             note: None,
         }

@@ -3976,9 +3976,11 @@ fn help(out: &mut String, report: &Report) {
          <li data-tabs=\"repeats\"><b>Repeated code.</b> Code copied across files that one \
          shared version could replace, the most lines first. The End points box limits it to \
          one kind.</li>\n\
-         <li data-tabs=\"{ZOOMED}\"><b>Zoom.</b> Press = for more detail and - for less: a line \
-         per item, then a sentence, then everything. The Lines box in the bar does the same, \
-         and so does Ctrl + scroll over a list.</li>\n{lines}\
+         <li data-tabs=\"{ZOOMED}\"><b>Zoom.</b> Press = for more detail and - for less: a few \
+         words per item, a line, a sentence, a few sentences, then everything. The Lines box in \
+         the bar does the same, and so does Ctrl + scroll over a list. A slow pinch stops \
+         between two levels, and so do the , and . keys, a quarter of a level at a time; Esc \
+         stops a zoom where it is.</li>\n{lines}\
          <li><b>Topics and the finder.</b> A topic narrows every tab; the finder goes to a pull \
          request by its number or title.</li>\n\
          </ul>\n<h3>Terms</h3>\n<dl id=\"glossary\" class=\"glossary\">",
@@ -4331,8 +4333,8 @@ td.pr .why { color: var(--muted); font-size: 12.5px; margin-top: 1px; }
 tr.detail td { padding: 0 16px 0 74px; background: var(--hover); border-top: none; }
 tr.detail .z-facts { padding: 4px 0 14px; }
 tr.chosen + tr.detail td { background: var(--chosen); }
-/* The zoom (see the script). While a rung morphs, its block holds the lower text as an invisible
-   placeholder, a spacer that grows to the upper text's extra height, and one flying span per word. */
+/* The zoom (see the script). While a rung morphs, it holds one box per word, each opening and
+   fading on its own. At the tags level a rung is a chip, which fades as its line grows. */
 main { overflow-anchor: none; }
 table.rows, table.issues, table.fixes, .todo-list { touch-action: pan-x pan-y; }
 td.pr .line.z-wrap, .todo-list .title.z-wrap { white-space: normal; text-overflow: clip; }
@@ -4343,6 +4345,9 @@ small.z-titled, .as-written small { color: var(--muted); font-size: 12.5px; }
 [data-unwritten]::after { content: '*'; color: var(--muted); margin-left: 1px; }
 .as-written { margin: 0 0 6px; }
 #zoom { flex: none; }
+.rung.z-tag { display: inline-block; padding: 0 8px; border-radius: 10px; line-height: 20px;
+  background: color-mix(in srgb, var(--chosen) calc(var(--chip, 1) * 100%), transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) calc(var(--chip, 1) * 100%), transparent); }
 dl.facts { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 6px 14px; margin: 4px 0 0; }
 dl.facts dt { color: var(--muted); font-size: 12.5px; padding-top: 1px; }
 dl.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
