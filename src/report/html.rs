@@ -2071,10 +2071,7 @@ fn suites(out: &mut String, report: &Report) {
     for plan in lanes {
         let lane = plan.scope.strip_suffix(" lane").unwrap_or(&plan.scope);
         let status = match report.built.iter().find(|p| p.scope == plan.scope) {
-            Some(picked) => {
-                let (class, status) = built_status(&picked.built);
-                format!(" <span class=\"pill{class}\">{status}</span>")
-            }
+            Some(picked) => built_pill(report, &picked.built),
             None => String::new(),
         };
         let _ = writeln!(
@@ -2132,14 +2129,7 @@ fn plan_html(out: &mut String, report: &Report, plan: &Plan) {
         true => "merge cleanly together",
         false => "can go together, by what is known of each pair",
     };
-    let (class, status) = match picked {
-        Some(picked) => built_status(&picked.built),
-        None => ("", String::new()),
-    };
-    let badge = match status.is_empty() {
-        true => String::new(),
-        false => format!(" <span class=\"pill{class}\">{status}</span>"),
-    };
+    let badge = picked.map_or_else(String::new, |picked| built_pill(report, &picked.built));
     let _ = writeln!(
         out,
         "<article class=\"plan\"{id} data-plan=\"{}\">\n<h3>{}</h3>\n<p class=\"verdict\">\
@@ -2244,15 +2234,64 @@ fn suite_entry(report: &Report, number: u64, why: &str) -> String {
     )
 }
 
-/// A short verdict on how a set built, and its badge's class: `builds,
-/// tests pass`, `fails clippy`.
-fn built_status(built: &crate::fork::BuildResult) -> (&'static str, String) {
-    match (built.run.failed(), built.stopped) {
-        (_, true) => (" warn", "build stopped early".to_string()),
-        (None, _) if built.run.steps.is_empty() => ("", "not built".to_string()),
-        (None, _) => (" ok", "builds, tests pass".to_string()),
-        (Some(step), _) => (" bad", format!("fails {}", esc(&step.name))),
-    }
+/// A badge with a short verdict on how a set built, `builds, tests pass`
+/// or `fails clippy`, and what it means on hover. When the revision
+/// itself fails, the badge says so: no pull request is to blame.
+fn built_pill(report: &Report, built: &crate::fork::BuildResult) -> String {
+    let branch = report.rev.rsplit('/').next().unwrap_or(&report.rev);
+    let (class, status, title) = match (built.run.failed(), built.stopped) {
+        (_, true) => (
+            " warn",
+            "build stopped early".to_string(),
+            "The build ran out of time before it finished; what it found so far is below."
+                .to_string(),
+        ),
+        (None, _) if built.run.steps.is_empty() => (
+            "",
+            "not built".to_string(),
+            "The build stopped before the set was run.".to_string(),
+        ),
+        (None, _) => {
+            let steps: Vec<&str> = built.run.steps.iter().map(|s| s.name.as_str()).collect();
+            (
+                " ok",
+                "builds, tests pass".to_string(),
+                format!(
+                    "Merged in this order and built in a sandbox, the set passes every step: {}.",
+                    steps.join(", ")
+                ),
+            )
+        }
+        (Some(step), _) => match built.revision.as_ref().and_then(|r| r.failed()) {
+            Some(own) => (
+                " warn",
+                match own.name == step.name {
+                    true => format!("{branch} fails {} too", own.name),
+                    false => format!("{branch} fails {}", own.name),
+                },
+                format!(
+                    "{} fails {} without any of these pull requests, so no merge is to blame and \
+                     none is left out. The set fails {} as well, and the steps after it did not \
+                     run.",
+                    report.rev, own.name, step.name
+                ),
+            ),
+            None => (
+                " bad",
+                format!("fails {}", step.name),
+                format!(
+                    "Merged in this order and built in a sandbox, the set fails {}; the output is \
+                     below.",
+                    step.name
+                ),
+            ),
+        },
+    };
+    format!(
+        " <span class=\"pill{class}\" title=\"{}\">{}</span>",
+        esc(&title),
+        esc(&status)
+    )
 }
 
 /// How a plan's set did when built and tested: the branch it was built
@@ -4144,7 +4183,7 @@ small { display: block; color: var(--muted); }
 .bar { position: sticky; top: 0; z-index: 20; background: var(--card); border-bottom: 1px solid var(--line);
   box-shadow: var(--shadow); }
 .bar-in { display: flex; align-items: center; gap: 10px; height: 44px; position: relative; }
-nav.tabs { display: flex; align-items: stretch; height: 100%; min-width: 0; flex: 0 1 auto; }
+nav.tabs { display: flex; align-items: stretch; height: 100%; min-width: 0; flex: none; }
 nav.tabs > a, nav.tabs summary { display: flex; align-items: center; gap: 6px; padding: 0 10px; color: var(--fg);
   white-space: nowrap; border-bottom: 2px solid transparent; text-decoration: none; cursor: pointer; }
 nav.tabs > a:hover, nav.tabs summary:hover { background: var(--hover); text-decoration: none; }
@@ -4161,12 +4200,15 @@ details.more > summary::after { content: \"\"; border: 4px solid transparent; bo
 .menu a[aria-current=\"page\"] { font-weight: 600; background: var(--chosen); }
 .count { display: inline-block; min-width: 1.7em; padding: 0 6px; border-radius: 10px; font-size: 11.5px; line-height: 18px;
   font-weight: 500; text-align: center; color: var(--muted); background: var(--head); }
-#controls { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
+/* The tabs keep their width; when the bar is short of room the finder and
+   the topic narrow instead, so nothing is drawn over the tabs. */
+#controls { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; min-width: 0;
+  flex: 1 1 auto; }
 #controls select, #controls input { font: inherit; font-size: 13px; height: 30px; padding: 0 8px; color: var(--fg);
   background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
-#controls select { max-width: 150px; }
-.finder { position: relative; }
-#find { width: 190px; }
+#controls select { max-width: 150px; min-width: 72px; }
+.finder { position: relative; flex: 0 1 190px; min-width: 64px; }
+#find { width: 100%; box-sizing: border-box; }
 #found { position: absolute; top: 36px; right: 0; z-index: 30; width: min(460px, calc(100vw - 32px)); margin: 0; padding: 6px;
   list-style: none; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); }
@@ -4187,13 +4229,10 @@ button.icon { flex: none; display: inline-flex; align-items: center; justify-con
   border-radius: 15px; cursor: pointer; }
 button.icon:hover { color: var(--fg); background: var(--hover); }
 button.icon.search { display: none; }
-@media (max-width: 1000px) {
-  #find { width: 150px; }
-  #controls select { max-width: 120px; }
-}
-/* On a narrow screen the topic and the finder fold behind a button, and
-   the tabs scroll sideways. */
-@media (max-width: 760px) {
+/* Where the tabs leave too little room for the controls beside them, the
+   zoom, the topic and the finder fold behind a button, and the tabs scroll
+   sideways. */
+@media (max-width: 1110px) {
   .bar-in { gap: 6px; padding-right: 8px; }
   nav.tabs { flex: 1 1 auto; overflow-x: auto; scrollbar-width: none; }
   nav.tabs::-webkit-scrollbar { display: none; }
@@ -4278,6 +4317,7 @@ ul.suites li { padding: 4px 0; }
 .pill.ok { color: var(--low); background: var(--ok-bg); }
 .pill.bad { color: var(--high); background: var(--bad-bg); }
 .pill.warn { color: var(--medium); background: var(--warn-bg); }
+.pill[title] { cursor: help; }
 .warnings { padding: 8px 12px 8px 28px; color: var(--high); background: var(--bad-bg); border-radius: 8px; }
 details.fold { margin: 10px 0; }
 details.fold > summary { cursor: pointer; color: var(--muted); }
