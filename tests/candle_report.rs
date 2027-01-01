@@ -4171,7 +4171,10 @@ fn a_built_lane_set_is_shown_with_its_plan() {
     assert!(html.is_ascii());
     // Only the lanes that were built are described as built.
     assert!(html.contains(" The set of the standard lane is also built and tested with the"));
-    assert!(plan.contains("<span class=\"pill ok\">builds, tests pass</span>"));
+    assert!(plan.contains(
+        "<span class=\"pill ok\" title=\"Merged in this order and built in a sandbox, the set \
+         passes every step: check, test.\">builds, tests pass</span>"
+    ));
     assert!(plan.contains(
         "<p class=\"built\">Built and tested in a sandbox as the branch \
          <code>picks-standard</code>, one merge commit per pull request, with 2 of them merged."
@@ -4206,7 +4209,14 @@ fn a_built_lane_set_is_shown_with_its_plan() {
         "<code>picks-standard</code>, on 0123456789ab instead of the plan's revision, one"
     ));
     assert!(!plan.contains("Left out after building"));
-    assert!(plan.contains("<span class=\"pill bad\">fails test</span>"));
+    // The badge doesn't blame the set for what the revision fails.
+    let branch = report.rev.rsplit('/').next().unwrap();
+    assert!(plan.contains(&format!(
+        "<span class=\"pill warn\" title=\"{} fails check without any of these pull requests, \
+         so no merge is to blame and none is left out. The set fails test as well, and the steps \
+         after it did not run.\">{branch} fails check</span>",
+        report.rev
+    )));
     assert!(plan.contains(&format!(
         " The branch fails test, but {} (0123456789ab) itself already fails check, an \
          earlier step, so the failure can&#39;t be traced to any merge and no pull request is left \
@@ -4214,6 +4224,20 @@ fn a_built_lane_set_is_shown_with_its_plan() {
          Output</summary><pre class=\"printed\">it fails</pre></details>",
         report.rev
     )));
+    picked.built.revision = Some(fork::Run {
+        steps: vec![step("check", true, 5, ""), failed.clone()],
+    });
+    report.built = vec![picked.clone()];
+    let (plan, _) = plan_of(&report);
+    assert!(plan.contains(&format!("\">{branch} fails test too</span>")));
+    // Without the revision failing, the set fails.
+    picked.built.revision = None;
+    report.built = vec![picked.clone()];
+    let (plan, _) = plan_of(&report);
+    assert!(plan.contains(
+        "<span class=\"pill bad\" title=\"Merged in this order and built in a sandbox, the set \
+         fails test; the output is below.\">fails test</span>"
+    ));
     // The build stopped at its time limit, either while finding which
     // merge fails or before the branch itself was run.
     picked.revision = report.commit.clone();
@@ -4243,7 +4267,10 @@ fn a_built_lane_set_is_shown_with_its_plan() {
         "with 2 of them merged.</p>\n<p class=\"note\">The build hit its time limit before the \
          branch finished its steps.</p>"
     ));
-    assert!(plan.contains("<span class=\"pill warn\">build stopped early</span>"));
+    assert!(plan.contains(
+        "<span class=\"pill warn\" title=\"The build ran out of time before it finished; what it \
+         found so far is below.\">build stopped early</span>"
+    ));
     assert!(!plan.contains("It passes"));
     assert_eq!(
         report::built_text(&picked.built, &report),
